@@ -1,0 +1,4 @@
+#!/bin/sh
+# The only command the remote model is allowed to run.
+D=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "$D/.venv/bin/python" "$D/gateway/gw.py" "$@"

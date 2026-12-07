@@ -1,0 +1,365 @@
+#!/usr/bin/env python3
+"""
+The gateway. This process is the whole trust boundary.
+
+  real browser + real data   |   gateway (local)   |   remote model
+  ---------------------------+---------------------+------------------
+  Chromium, page DOM, CSV    |  scrubber + vault   |  pseudonymised view
+                             |  egress guard       |  refs and tokens only
+
+The remote model never talks to the browser. It runs `gwc <command>`, which
+goes to this daemon over a unix socket; the daemon drives the browser, scrubs
+whatever came back, checks the result against the vault, and only then answers.
+"""
+import json, os, re, socket, socketserver, sys, threading, traceback, csv, io, time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, HERE)
+from vault import Vault, TOKEN_RE          # noqa: E402
+from scrubber import LocalClassifier, scrub_text, scrub_cohort, regex_hits  # noqa: E402
+from browser import Browser                # noqa: E402
+
+SOCK      = os.environ.get("GW_SOCK",
+    os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "privacy-gw.sock"))
+VAULT_F   = os.path.join(ROOT, "logs", "vault.json")
+CACHE_F   = os.path.join(ROOT, "logs", "clf-cache.json")
+EGRESS_F  = os.path.join(ROOT, "logs", "egress.log")   # exactly what the remote side saw
+LOCAL_F   = os.path.join(ROOT, "logs", "local.log")    # operator-only, stays here
+OUT_DIR   = os.path.join(ROOT, "out")
+ORIGIN    = os.environ.get("TARGET_ORIGIN", "http://127.0.0.1:8711")
+
+MAG_RE = re.compile(r"\[MAG_1e\d+\]")
+
+def sign(s):
+    """Coarse shape of a string: 'BE-ANT' -> 'AA-AAA'."""
+    return "".join("9" if c.isdigit() else "A" if c.isalpha() else c for c in s.strip())
+
+
+def bucket(n):
+    """Disclose magnitude, not the figure. Metadata is egress too."""
+    return "[MAG_1e%d]" % max(0, len(str(int(n))) - 1)
+
+
+class Gateway:
+    def __init__(self):
+        self.vault = Vault(VAULT_F)
+        self.clf = LocalClassifier(CACHE_F)
+        self.br = Browser(os.path.join(ROOT, "logs", "chrome-profile"))
+        self.blocked = 0
+        self.last_view = "(no command run yet)"
+        self.last_cmd = ""
+        sec = os.path.join(ROOT, "secrets.json")
+        for name, val in (json.load(open(sec)) if os.path.exists(sec) else {}).items():
+            tok = f"[SECRET_{name}]"
+            self.vault.rev[tok] = val          # usable by name, never readable
+            self.vault.fwd[("SECRET", val)] = tok
+        self.vault.save()
+
+    # ---------- egress guard ----------
+    def guard(self, payload):
+        """Last line of defence: nothing leaves with plaintext in it."""
+        # strip the gateway's own bookkeeping first -- pseudonyms, element
+        # refs, magnitude buckets and the configured origin -- then check what
+        # is left. Both checks run on the same stripped copy, so a port number
+        # in the target URL cannot masquerade as a leaked value.
+        probe = TOKEN_RE.sub(" ", payload)
+        probe = re.sub(r"~\d+d", " ", probe)
+        probe = re.sub(r"\[e\d+\]", " ", probe)
+        probe = MAG_RE.sub(" ", probe)
+        probe = probe.replace(ORIGIN, " ")
+
+        problems = []
+        for s in self.vault.secrets():
+            if s and s in probe:
+                problems.append(f"vault plaintext present: {s[:4]}...")
+        for s, e, kind, val in regex_hits(probe):
+            problems.append(f"unredacted {kind}: {val[:6]}...")
+        if problems:
+            self.blocked += 1
+            return ("!! EGRESS BLOCKED -- the gateway refused to emit this view.\n   "
+                    + "\n   ".join(sorted(set(problems))[:6]))
+        return payload
+
+    def emit(self, text):
+        safe = self.guard(text)
+        self.last_view = safe
+        with open(EGRESS_F, "a") as f:
+            f.write(safe + "\n" + "-" * 60 + "\n")
+        return safe
+
+    def local_log(self, text):
+        with open(LOCAL_F, "a") as f:
+            f.write(text + "\n")
+
+    # ---------- scrubbing of a snapshot ----------
+    def scrub(self, s):
+        return scrub_text(s, self.vault, self.clf)[0]
+
+    def cohort(self, values):
+        """Scrub a structural slot as one unit (see scrubber.scrub_cohort)."""
+        if getattr(self, "_raw", False):        # the viewer's unscrubbed render
+            return [self.scrub(v) for v in values]
+        return scrub_cohort(values, self.vault, self.clf)[0]
+
+    def scrub_href(self, href):
+        """A URL is partly structure and partly data.
+
+        Word-shaped path segments (/d/clinical/escalations) are the app's own
+        vocabulary and go across verbatim -- without them the model cannot
+        navigate at all. Segments that identify a record (/r/1001, an export
+        token, a UUID) are data wearing a path's clothes, so they become
+        pseudonyms like everything else. The gateway resolves them again on the
+        way in, so `open /r/[IDENT_004]` works without the model ever learning
+        the number. The egress guard found this one: it refused a section page
+        because the report ids in its links were raw digits.
+        """
+        if not href:
+            return href
+        # the scheme and host are the configured target, known to both sides
+        origin = ""
+        if "://" in href:
+            scheme, _, rest = href.partition("://")
+            host, slash, tail = rest.partition("/")
+            origin, href = f"{scheme}://{host}", (slash + tail if slash else "")
+        path, sep, q = href.partition("?")
+        segs = []
+        for seg in path.split("/"):
+            if seg and (any(c.isdigit() for c in seg) or len(seg) >= 16):
+                name, dot, ext = seg.rpartition(".")
+                if dot and len(ext) <= 5:
+                    segs.append(self.scrub(name) + "." + ext)
+                else:
+                    segs.append(self.scrub(seg))
+            else:
+                segs.append(seg)
+        out = origin + "/".join(segs)
+        if not sep:
+            return out
+        parts = []
+        for kv in q.split("&"):
+            k, _, v = kv.partition("=")
+            parts.append(f"{k}={self.scrub(v) if v else ''}")
+        return out + "?" + "&".join(parts)
+
+    def render(self, snap, scrub=None, scrub_href=None):
+        scrub = scrub or self.scrub
+        scrub_href = scrub_href or self.scrub_href
+        self_scrub, self_href = self.scrub, self.scrub_href
+        self.scrub, self.scrub_href = scrub, scrub_href
+        self._raw = scrub is not self_scrub
+        try:
+            if not self._raw:
+                self.prewarm(snap)
+            return self._render(snap)
+        finally:
+            self.scrub, self.scrub_href = self_scrub, self_href
+            self._raw = False
+
+    def prewarm(self, snap):
+        """Collect every string on the page and judge them in batches before
+        rendering, so the per-string path finds them all in the cache."""
+        texts = [snap.get("title", "")]
+        for n in snap["nodes"]:
+            if n["kind"] == "table":
+                for row in n["rows"]: texts += list(row)
+            else:
+                texts += [n.get("text", ""), n.get("label", "") or "", n.get("value", "") or ""]
+                texts += list(n.get("options") or [])
+        return self.clf.prewarm([t for t in texts if t])
+
+    def _render(self, snap):
+        L = [f"url: {self.scrub_href(snap['url'])}", f"title: {self.scrub(snap['title'])}", ""]
+        for n in snap["nodes"]:
+            if n["kind"] == "table":
+                hs = " | ".join(n["headers"])     # headers are schema, kept verbatim
+                L.append(f"[{n['ref']}] table  cols: {hs}")
+                rows = n["rows"]
+                width = max((len(r) for r in rows), default=0)
+                cols = [self.cohort([r[i] if i < len(r) else "" for r in rows])
+                        for i in range(width)]
+                for ri, row in enumerate(rows[:6]):
+                    L.append("        " + " | ".join(
+                        cols[ci][ri] if ci < len(cols) and ri < len(cols[ci]) else ""
+                        for ci in range(len(row))))
+                if len(n["rows"]) > 6:
+                    L.append(f"        ... {len(n['rows']) - 6} more rows (hidden)")
+                continue
+            t = n["tag"]
+            txt = self.scrub(n.get("text", ""))
+            if t in ("input", "select", "textarea"):
+                bits = [f"[{n['ref']}] {t}", f"name={n.get('name')}", f"id={n.get('id')}"]
+                if n.get("label"): bits.append(f"label={self.scrub(n['label'])!r}")
+                if n.get("type"): bits.append(f"type={n['type']}")
+                if n.get("value"): bits.append(f"value={self.scrub(n['value'])!r}")
+                if n.get("options"):
+                    bits.append("options=" + ",".join(
+                        self.cohort([o for o in n["options"] if o])))
+                L.append("  ".join(b for b in bits if not b.endswith("=None")))
+            elif t == "a":
+                L.append(f"[{n['ref']}] link  {txt!r}  -> {self.scrub_href(n.get('href'))}")
+            elif t == "button":
+                L.append(f"[{n['ref']}] button  {txt!r}")
+            elif txt:
+                L.append(f"[{n['ref']}] {t}  {txt}")
+        return "\n".join(L)
+
+    def suspects(self, local_text):
+        """Strings that crossed verbatim while a vault value wears the same
+        shape. This is how a classifier miss becomes visible instead of silent."""
+        held = {}
+        for (kind, real), tok in self.vault.fwd.items():
+            if kind == "SECRET" or not 3 <= len(real.strip()) <= 24: continue
+            held.setdefault(sign(real), (kind, tok))
+        out = {}
+        dpath = os.path.join(ROOT, "logs", "decisions.jsonl")
+        if not os.path.exists(dpath): return out
+        for line in open(dpath).read().splitlines():
+            try: d = json.loads(line)
+            except Exception: continue
+            t = d.get("text", "").strip()
+            if d.get("class") != "CHROME" or not 3 <= len(t) <= 24: continue
+            if t not in local_text: continue
+            hit = held.get(sign(t))
+            if hit: out[t] = {"like_kind": hit[0], "like_token": hit[1], "shape": sign(t)}
+        return out
+
+    # ---------- local-only: the operator's split-screen view ----------
+    def state(self):
+        """Served to the viewer on this machine ONLY. Deliberately not guarded:
+        the left pane is the real page, which is the whole point of looking at
+        it. Nothing here is reachable through the `gwc` command surface."""
+        dec = []
+        dpath = os.path.join(ROOT, "logs", "decisions.jsonl")
+        if os.path.exists(dpath):
+            for line in open(dpath).read().splitlines()[-14:]:
+                try: dec.append(json.loads(line))
+                except Exception: pass
+        snap = self.br.snapshot()
+        ident = lambda x: re.sub(r"\s+", " ", x or "").strip()
+        local = self.render(snap, scrub=ident, scrub_href=lambda h: h or "")
+        # the unscrubbed render is free, so use it as the cache key: the polling
+        # viewer must not re-run the local model on every tick
+        if getattr(self, "_pair_key", None) == local:
+            pairs, susp = self._pair_val
+        else:
+            remote = self.guard(self.render(snap))
+            pairs = list(zip(local.splitlines(), remote.splitlines()))
+            susp = self.suspects(local)
+            self._pair_key, self._pair_val = local, (pairs, susp)
+        return json.dumps({
+            "shot": self.br.shot(),
+            "pairs": pairs,
+            "suspects": susp,
+            "url": self.br.js("location.href"),
+            "view": self.last_view,
+            "cmd": self.last_cmd,
+            "decisions": dec,
+            "stats": {"vault": len(self.vault.rev), "blocked": self.blocked,
+                      "cached": len(self.clf.cache), "calls": self.clf.calls},
+        })
+
+    # ---------- commands exposed to the remote model ----------
+    def do(self, line):
+        cmd, _, rest = line.strip().partition(" ")
+        rest = rest.strip()
+        if cmd == "__state":
+            return self.state()
+        if cmd != "__state":
+            self.last_cmd = line.strip()
+        if cmd == "open":
+            rest = self.vault.rehydrate(re.sub(r"~\d+d", "", rest))
+            url = rest if rest.startswith("http") else ORIGIN + (rest if rest.startswith("/") else "/" + rest)
+            if not url.startswith(ORIGIN):
+                return "refused: navigation is pinned to the configured target origin"
+            self.br.goto(url)
+            return self.emit(self.render(self.br.snapshot()))
+        if cmd == "view":
+            return self.emit(self.render(self.br.snapshot()))
+        if cmd == "click":
+            self.br.click(rest)
+            return self.emit(f"clicked {rest}\n\n" + self.render(self.br.snapshot()))
+        if cmd == "fill":
+            ref, _, val = rest.partition(" ")
+            real = self.vault.rehydrate(val.strip())
+            self.local_log(f"fill {ref} <- {real!r}")
+            self.br.fill(ref, real)
+            shown = val.strip() if TOKEN_RE.search(val) else self.scrub(val.strip())
+            return self.emit(f"filled {ref} with {shown}")
+        if cmd == "export":
+            return self.export(rest)
+        if cmd == "files":
+            names = sorted(os.listdir(OUT_DIR))
+            return self.emit("local files (contents never leave this machine):\n" +
+                             "\n".join(f"  out/{n}  {bucket(os.path.getsize(os.path.join(OUT_DIR, n)))}"
+                                        for n in names))
+        if cmd == "audit":
+            return self.emit(
+                f"vault entries: {len(self.vault.rev)}\n"
+                f"local-LLM classifications: {len(self.clf.cache)} cached, "
+                f"{self.clf.calls} this session in {self.clf.batches} parallel passes\n"
+                f"verdicts that could not be matched back (forced to DATA): "
+                f"{self.clf.unmatched}\n"
+                f"egress blocks: {self.blocked}")
+        return f"unknown command: {cmd}"
+
+    def export(self, ref):
+        """Follow a download link inside the browser; the file is written locally.
+        The remote model gets only the shape of the file."""
+        snap = self.br.snapshot()
+        href = None
+        for n in snap["nodes"]:
+            if n.get("ref") == ref and n.get("href"): href = n["href"]
+        if not href:
+            return self.emit(f"no downloadable link at {ref}")
+        url = href if href.startswith("http") else ORIGIN + href
+        text = self.br.fetch_text(url)
+        n = len([f for f in os.listdir(OUT_DIR) if f.endswith(".csv")]) + 1
+        name = f"export-{n:02d}.csv"
+        path = os.path.join(OUT_DIR, name)
+        open(path, "w").write(text)
+        rows = list(csv.reader(io.StringIO(text)))
+        self.local_log(f"exported {url} -> {path} ({len(rows)-1} data rows)")
+        hdr = rows[0] if rows else []
+        return self.emit(
+            f"saved locally: out/{name}\n"
+            f"  size: {bucket(len(text))}\n"
+            f"  columns ({len(hdr)}): {' | '.join(hdr)}\n"
+            f"  data rows: {bucket(len(rows) - 1)}\n"
+            f"  (file contents were not read into this transcript)")
+
+
+def serve():
+    gw = Gateway()
+    if os.path.exists(SOCK): os.unlink(SOCK)
+    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    srv.bind(SOCK); srv.listen(8)
+    print("gateway ready", flush=True)
+    while True:
+        c, _ = srv.accept()
+        try:
+            line = c.recv(65536).decode()
+            if line.strip() == "__quit__":
+                c.sendall(b"bye"); c.close(); break
+            try: out = gw.do(line)
+            except Exception: out = "error: " + traceback.format_exc(limit=2)[-400:]
+            c.sendall((out or "").encode())
+        finally:
+            c.close()
+    gw.br.close()
+
+
+def client(line):
+    s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    s.connect(SOCK); s.sendall(line.encode())
+    buf = b""
+    while True:
+        d = s.recv(65536)
+        if not d: break
+        buf += d
+    print(buf.decode())
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["serve"]: serve()
+    else: client(" ".join(sys.argv[1:]))

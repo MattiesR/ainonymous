@@ -1,0 +1,14 @@
+# the vault, the classifier cache, the decision log, browser profiles,
+# the generated site layout -- all local state, none of it belongs in git
+logs/*
+out/*
+!logs/.gitkeep
+!out/.gitkeep
+report.html
+
+# real credentials for the target app; commit secrets.example.json instead
+secrets.json
+
+.venv/
+__pycache__/
+*.pyc

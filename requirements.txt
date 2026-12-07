@@ -1,0 +1,4 @@
+# The gateway drives Chromium over the DevTools Protocol directly.
+# Everything else is the Python standard library on purpose: fewer moving
+# parts inside the trust boundary.
+websocket-client>=1.7,<2
