@@ -26,6 +26,7 @@ VAULT_F   = os.path.join(ROOT, "logs", "vault.json")
 CACHE_F   = os.path.join(ROOT, "logs", "clf-cache.json")
 EGRESS_F  = os.path.join(ROOT, "logs", "egress.log")   # exactly what the remote side saw
 LOCAL_F   = os.path.join(ROOT, "logs", "local.log")    # operator-only, stays here
+SCHEMA_F  = os.path.join(ROOT, "logs", "schema.json")  # column names seen as headers
 OUT_DIR   = os.path.join(ROOT, "out")
 ORIGIN    = os.environ.get("TARGET_ORIGIN", "http://127.0.0.1:8711")
 
@@ -49,6 +50,11 @@ class Gateway:
         self.blocked = 0
         self.last_view = "(no command run yet)"
         self.last_cmd = ""
+        self.schema = set(json.load(open(SCHEMA_F)) if os.path.exists(SCHEMA_F) else [])
+        # the target's own host and port are configuration both sides already
+        # know; an earlier bug tokenised them and they lingered in the vault
+        host = ORIGIN.split("://")[-1]
+        self.schema.update({host, host.split(":")[0]} | set(host.split(":")[1:]))
         sec = os.path.join(ROOT, "secrets.json")
         for name, val in (json.load(open(sec)) if os.path.exists(sec) else {}).items():
             tok = f"[SECRET_{name}]"
@@ -71,10 +77,13 @@ class Gateway:
 
         problems = []
         for s in self.vault.secrets():
-            if s and s in probe:
-                problems.append(f"vault plaintext present: {s[:4]}...")
+            if s and s in probe and s.strip() not in self.schema:
+                # name the token, never the value: a diagnostic that quotes
+                # four characters of the secret is still a disclosure, and it
+                # also made the leak audit flag the guard's own output
+                problems.append(f"vault plaintext present for {self.vault.known(s)}")
         for s, e, kind, val in regex_hits(probe):
-            problems.append(f"unredacted {kind}: {val[:6]}...")
+            problems.append(f"unredacted {kind} ({len(val)} chars)")
         if problems:
             self.blocked += 1
             return ("!! EGRESS BLOCKED -- the gateway refused to emit this view.\n   "
@@ -94,7 +103,28 @@ class Gateway:
 
     # ---------- scrubbing of a snapshot ----------
     def scrub(self, s):
+        if (s or "").strip() in self.schema:
+            return s
         return scrub_text(s, self.vault, self.clf)[0]
+
+    def note_schema(self, snap):
+        """Column headers are the app's schema, not its records, and the model
+        needs them to make sense of a table. But the same word can turn up
+        alone elsewhere on the site and be judged data there -- 'assignee',
+        'cost_eur' -- and once the vault holds it, the sticky-verdict rule and
+        the headers-are-schema rule contradict each other. Headers win: a
+        string seen as a header is schema from then on, here and in the guard.
+        """
+        for n in snap["nodes"]:
+            if n["kind"] == "table":
+                for h in n.get("headers") or []:
+                    h = h.strip()
+                    if h and h not in self.schema:
+                        self.schema.add(h)
+                        self._save_schema()
+
+    def _save_schema(self):
+        json.dump(sorted(self.schema), open(SCHEMA_F, "w"), indent=1)
 
     def cohort(self, values):
         """Scrub a structural slot as one unit (see scrubber.scrub_cohort)."""
@@ -150,6 +180,7 @@ class Gateway:
         self._raw = scrub is not self_scrub
         try:
             if not self._raw:
+                self.note_schema(snap)
                 self.prewarm(snap)
             return self._render(snap)
         finally:

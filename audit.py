@@ -12,6 +12,7 @@ from scrubber import regex_hits
 from vault import TOKEN_RE
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+ORIGIN = os.environ.get("TARGET_ORIGIN", "http://127.0.0.1:8711")
 egress = open(os.path.join(ROOT, "logs", "egress.log")).read()
 vault = json.load(open(os.path.join(ROOT, "logs", "vault.json")))["rev"]
 secrets = json.load(open(os.path.join(ROOT, "secrets.json")))
@@ -20,17 +21,33 @@ print(f"egress transcript     : {len(egress)} chars, "
       f"{len(set(TOKEN_RE.findall(egress)))} distinct pseudonyms referenced")
 print(f"vault                 : {len(vault)} real values held locally")
 
-leaks = [t for t, real in vault.items() if len(real.strip()) >= 4 and real in egress]
-print(f"vault plaintext in egress : {len(leaks)} " + ("FAIL " + str(leaks[:3]) if leaks else "PASS"))
+# the same stripping the gateway's guard does: pseudonyms, refs, magnitude
+# buckets and the configured origin are the gateway's own bookkeeping, not data
+probe = TOKEN_RE.sub(" ", egress)
+probe = re.sub(r"~\d+d|\[e\d+\]|\[MAG_1e\d+\]", " ", probe)
+probe = probe.replace(ORIGIN, " ")
+
+schema = set()
+spath = os.path.join(ROOT, "logs", "schema.json")
+if os.path.exists(spath):
+    schema = set(json.load(open(spath)))
+
+leaks, by_policy = [], []
+for tok, real in vault.items():
+    if len(real.strip()) < 4 or real not in probe:
+        continue
+    (by_policy if real.strip() in schema else leaks).append(tok)
+
+print(f"vault plaintext in egress : {len(leaks)} "
+      + ("FAIL " + str(leaks[:3]) if leaks else "PASS"))
+print(f"  of which column headers : {len(by_policy)} (schema, verbatim by policy)")
 
 cred = [k for k, v in secrets.items() if v in egress]
 print(f"credentials in egress     : {len(cred)} " + ("FAIL" if cred else "PASS"))
 
-probe = TOKEN_RE.sub(" ", egress)
-probe = re.sub(r"~\d+d|\[e\d+\]|\[MAG_1e\d+\]", " ", probe)
-probe = probe.replace("http://127.0.0.1:8711", " ")
 hits = regex_hits(probe)
-print(f"raw PII patterns in egress: {len(hits)} " + ("FAIL " + str([h[2] for h in hits[:5]]) if hits else "PASS"))
+print(f"raw PII patterns in egress: {len(hits)} "
+      + ("FAIL " + str([h[2] for h in hits[:5]]) if hits else "PASS"))
 
 paths = []
 for d in (os.path.join(ROOT, "out"), os.path.join(ROOT, "out", "harvest")):

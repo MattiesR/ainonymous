@@ -146,6 +146,8 @@ per gate (downloaded / existing):
    direct 8/8   filter 9/9   gated 7/7   generate 6/6   paginate 5/5   wizard 7/7
 ```
 
+Re-run against a second seed (7 divisions, 22 sections, **55** reports, 6
+preferences) with `harvest.py` unchanged: **48/48**, again every gate type.
 6,078 rows of real records landed in `out/harvest/`, in 34 seconds. The egress
 transcript for the whole exercise was 6 kB, held 41 pseudonyms, and contained
 no plaintext, no credential and no detector hit.
@@ -216,6 +218,37 @@ credentials in egress     : 0 PASS
 raw PII patterns in egress: 0 PASS
 out/export-01.csv: 52 rows, 10 columns   (filters verified locally)
 ```
+
+## Rules the audits forced in
+
+Each of these came from the egress guard or the leak audit refusing our own
+output, not from thinking about it in advance.
+
+- **Identifier-shaped path segments are pseudonymised; word-shaped ones are
+  not.** `/d/clinical/escalations` crosses verbatim because it is the app's
+  vocabulary and navigation is impossible without it. `/r/1001` becomes
+  `/r/[NUMBER_003]`, and `open /r/[NUMBER_003]` resolves locally. The scheme
+  and host are left alone — tokenising those produced
+  `http://[NUMBER_001]~3d.0.0.1:[NUMBER_002]~4d/home`, and put the port in the
+  vault, where it then looked like a leaked secret for the rest of the session.
+- **A data verdict is final.** The classifier can answer differently for the
+  same string on a different day — a cleared cache, a re-judged page — and if
+  the vault already holds the value, a later CHROME verdict is simply wrong.
+- **A chrome verdict cannot smuggle a known value through as a substring.**
+  `"Escalations (no reports)"` was judged chrome as a whole while
+  `"(no reports)"` was data on its own; the inner value is now swapped out.
+- **Column headers win over the vault.** Headers are schema and the model needs
+  them to read a table, but the same word can appear alone elsewhere and be
+  judged data there. A string seen as a header is schema from then on, in the
+  scrubber and in the guard. `logs/schema.json` records them, and `audit.py`
+  reports how many it allowed on that basis rather than hiding them.
+- **The guard never quotes what it is refusing.** Its message used to include
+  the first four characters of the offending value, which is a disclosure in
+  its own right — and it made the leak audit flag the guard's own diagnostic.
+  It names the token now.
+- **Both checks run on the same stripped copy.** The guard strips pseudonyms,
+  refs, buckets and the origin, then checks vault plaintext *and* the detectors
+  against what is left. `audit.py` does the same, or it reports phantoms.
 
 ## Honest limits
 

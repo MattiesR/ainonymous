@@ -118,6 +118,10 @@ class Browser:
         return self.cmd("Page.captureScreenshot", format="jpeg", quality=70)["data"]
 
     def close(self):
+        # ask Chromium to exit over CDP first: a snap-confined browser cannot be
+        # signalled from here, so terminate() alone leaves it running forever
+        try: self.cmd("Browser.close")
+        except Exception: pass
         try: self.ws.close()
         except Exception: pass
         try:

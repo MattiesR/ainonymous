@@ -11,7 +11,7 @@ Run:  ./.venv/bin/python harvest.py
 Files land in out/harvest/. The script prints paths, counts and byte sizes --
 never a cell of the data it downloads.
 """
-import json, os, re, sys, time, urllib.parse
+import glob, json, os, re, shutil, sys, time, urllib.parse
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "gateway"))
@@ -27,19 +27,46 @@ CSV_RE = re.compile(r"/dl/([0-9a-f]+)\.csv")
 class Harvester:
     def __init__(self):
         os.makedirs(OUT, exist_ok=True)
-        # Snap Chromium silently ignores a --user-data-dir outside its
-        # confinement and falls back to the shared profile, where it then
-        # aborts on the gateway's singleton lock. Keep this profile inside the
-        # snap's own tree so the two browsers can run side by side.
-        snap = os.path.expanduser("~/snap/chromium/common")
-        prof = (os.path.join(snap, "harvest-profile") if os.path.isdir(snap)
-                else os.path.join(HERE, "logs", "harvest-profile"))
-        self.br = Browser(prof)
+        self.br = Browser(self.profile_dir())
         self.seen = set()          # paths already visited
         self.got = {}              # csv token -> filename
         self.no_export = []        # report paths that genuinely offer none
         self.unlocked = 0
         self.pattern_counts = {}
+
+    def profile_dir(self):
+        """A fresh profile per run.
+
+        Snap Chromium silently ignores a --user-data-dir outside its
+        confinement and falls back to the shared profile, where it aborts on
+        whatever singleton lock is already there. So the profile goes inside
+        the snap's own tree -- and gets this run's pid in its name, because a
+        browser left behind by an interrupted run keeps its lock and would
+        otherwise block every run after it. Stale directories are swept when
+        nothing is holding them.
+        """
+        snap = os.path.expanduser("~/snap/chromium/common")
+        base = snap if os.path.isdir(snap) else os.path.join(HERE, "logs")
+        for old in glob.glob(os.path.join(base, "harvest-profile-*")):
+            lock = os.path.join(old, "SingletonLock")
+            try:
+                if os.path.islink(lock):
+                    pid = os.readlink(lock).rsplit("-", 1)[-1]
+                    if pid.isdigit() and os.path.exists(f"/proc/{pid}"):
+                        continue                 # a live browser still owns it
+                shutil.rmtree(old)
+            except OSError:
+                pass
+        prof = os.path.join(base, f"harvest-profile-{os.getpid()}")
+        self._profile = prof
+        return prof
+
+    def cleanup(self):
+        self.br.close()
+        try:
+            shutil.rmtree(self._profile)
+        except OSError:
+            pass
 
     # ----------------------------------------------------------- primitives
     def go(self, path):
@@ -201,7 +228,7 @@ class Harvester:
         json.dump({"files": self.got, "no_export": self.no_export,
                    "patterns": self.pattern_counts, "pages": sorted(self.seen)},
                   open(os.path.join(HERE, "logs", "harvest-report.json"), "w"), indent=1)
-        self.br.close()
+        self.cleanup()
         return 0
 
 
