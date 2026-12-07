@@ -94,9 +94,10 @@ animation:s 1.1s linear infinite}
     <div class=url id=path></div>
     <div class=body>
       <iframe id=f sandbox=""></iframe>
-      <div id=busy><div class=card><b>the local model is reading this page</b>
+      <div id=busy><div class=card><b id=bt>the local model is reading this page</b>
         every new string judged once; revisits are instant
-        <div class=bar><i></i></div></div></div>
+        <div class=bar><i></i></div>
+        <div id=prog style="margin-top:10px"></div></div></div>
     </div>
     <div class=egress><div class=t>verbatim egress &mdash; the text the model is given</div>
       <pre id=view></pre></div>
@@ -123,7 +124,18 @@ async function run(cmd){
 async function tick(){
   try{
     const s = await (await fetch('/api/state')).json();
-    $('shot').src = 'data:image/jpeg;base64,'+s.shot;
+    if(s.shot) $('shot').src = 'data:image/jpeg;base64,'+s.shot;
+    // the gateway reports when it is mid-command: show the local model working
+    // rather than leaving the window looking frozen for minutes
+    if(s.busy){
+      $('busy').classList.add('on');
+      $('bt').textContent = 'the local model is reading this page';
+      $('prog').textContent = s.stats.calls + ' strings judged on this page \u00b7 '
+        + s.stats.cached + ' known already';
+    } else if(!busy){
+      $('busy').classList.remove('on');
+      $('prog').textContent = '';
+    }
     $('url').textContent = s.url;
     $('view').innerHTML = paint(s.view);
     $('st').textContent = s.stats.vault+' in vault \u00b7 '+s.stats.calls+

@@ -250,6 +250,64 @@ output, not from thinking about it in advance.
   refs, buckets and the origin, then checks vault plaintext *and* the detectors
   against what is left. `audit.py` does the same, or it reports phantoms.
 
+## Against a real site
+
+Pointing `TARGET_ORIGIN` at a public site is the sharpest test of the design,
+and `https://www.data.gov.uk` broke eight things the mock app never could.
+
+Browsing it with pseudonyms only: homepage, an Environment collection, the
+directory search, the CSV format facet, a dataset with 23 CSV resources, and one
+export — a real **3.2 MB, 129,810-row** file written to `out/`, reported to the
+model as `size: [MAG_1e6]`, `data rows: [MAG_1e5]`. Audit over those pages: 13.8
+kB of egress, 242 pseudonyms, no vault plaintext, no credentials, no detector
+hits.
+
+Three of the fixes were security-relevant:
+
+- **Credentials are localhost-only.** The mirror's auto-login fires when it has
+  no cookie, and repointing `TARGET_ORIGIN` at a public host would have posted
+  `secrets.json` to it. It now refuses any target that is not localhost or a
+  local development hostname, whatever the config says.
+- **Only the configured host is exempt from scrubbing.** An earlier fix made
+  URLs readable by passing `scheme://host` through; on a real site, outbound
+  links are everywhere and a third-party host names an external system. Other
+  hosts are pseudonymised, scheme kept.
+- **Word-shaped path segments are checked against the vault.** They normally
+  pass as app vocabulary, but one of them was a value judged data elsewhere.
+
+Five were operational, and each made the thing unusable in its own way: the
+gateway served one request at a time, so the watch window froze for minutes
+exactly when something was happening (now one thread per connection, with
+telemetry that never waits for the browser lock); a client hanging up mid-reply
+killed the daemon (`./gwc view | head` does this); `./gwc audit` tripped its own
+guard once a counter reached three digits; a table's cell links had no refs, so
+the view looked informative but nothing in it could be acted on; and
+cross-origin downloads failed under CORS, so the gateway now fetches those
+directly.
+
+`./gwc __why` was added while chasing a bug of our own making: the refusal names
+the token, which says *that* something leaked but not *where*. It prints the
+offending line of the unguarded render, is local-only, and would have saved two
+wrong guesses. The bug it found: the substitution pass was rewriting the vault's
+entry for the literal string `"OTHER"` — a real option in that site's format
+list — inside the gateway's own token names, producing `[[OTHER_035]_101]`.
+
+### What a real site still does badly here
+
+- **Cold pages are slow.** The search page took 4m30s on first visit, hundreds
+  of strings at about a second each. Instant on revisit.
+- **UUIDs fragment.** One becomes five tokens, because the detectors match digit
+  runs inside it separately. A UUID detector would collapse them.
+- **Dates that are not ISO split awkwardly.** `12 March 2024` comes out as
+  `[OTHER_073][NUMBER_006]~4d` rather than one clean `[DATE_001]`.
+- **Vocabulary values are unusable as pseudonyms.** Fourteen indistinguishable
+  `[OTHER_*]` format options cannot be chosen between. Format names belong on
+  the schema allowlist beside column headers; so does anything else that is the
+  app's vocabulary rather than its records.
+- **Short generic strings in the vault are hazardous.** `"OTHER"`, `"CSV"` and
+  the like should not be substitutable at all; a minimum length and a vocabulary
+  allowlist belong in front of that pass.
+
 ## Honest limits
 
 These are the things that would need work before this guards real data.

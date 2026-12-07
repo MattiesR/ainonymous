@@ -12,6 +12,7 @@ goes to this daemon over a unix socket; the daemon drives the browser, scrubs
 whatever came back, checks the result against the vault, and only then answers.
 """
 import json, os, re, socket, socketserver, sys, threading, traceback, csv, io, time
+import urllib.request
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
@@ -50,6 +51,9 @@ class Gateway:
         self.blocked = 0
         self.last_view = "(no command run yet)"
         self.last_cmd = ""
+        self.lock = threading.RLock()      # only one caller may drive the browser
+        self.last_shot = ""                # kept so telemetry never needs the browser
+        self.last_url = ""
         self.schema = set(json.load(open(SCHEMA_F)) if os.path.exists(SCHEMA_F) else [])
         # the target's own host and port are configuration both sides already
         # know; an earlier bug tokenised them and they lingered in the vault
@@ -146,16 +150,27 @@ class Gateway:
         """
         if not href:
             return href
-        # the scheme and host are the configured target, known to both sides
+        # only the CONFIGURED target's host is known to both sides. Any other
+        # host is data: a third-party URL names an external system, and on a
+        # real site those are everywhere. The guard caught this by refusing a
+        # page whose link pointed at another government domain.
         origin = ""
         if "://" in href:
             scheme, _, rest = href.partition("://")
             host, slash, tail = rest.partition("/")
-            origin, href = f"{scheme}://{host}", (slash + tail if slash else "")
+            full = f"{scheme}://{host}"
+            origin = full if full == ORIGIN else f"{scheme}://{self.scrub(host)}"
+            href = slash + tail if slash else ""
         path, sep, q = href.partition("?")
         segs = []
         for seg in path.split("/"):
-            if seg and (any(c.isdigit() for c in seg) or len(seg) >= 16):
+            # a word-shaped segment is normally app vocabulary, but if the vault
+            # already holds that exact value it was judged data elsewhere and
+            # the sticky rule applies here too
+            held = self.vault.known(seg) if seg else None
+            if held:
+                segs.append(held)
+            elif seg and (any(c.isdigit() for c in seg) or len(seg) >= 16):
                 name, dot, ext = seg.rpartition(".")
                 if dot and len(ext) <= 5:
                     segs.append(self.scrub(name) + "." + ext)
@@ -165,12 +180,12 @@ class Gateway:
                 segs.append(seg)
         out = origin + "/".join(segs)
         if not sep:
-            return out
+            return self.vault.substitute_known(out)[0]
         parts = []
         for kv in q.split("&"):
             k, _, v = kv.partition("=")
             parts.append(f"{k}={self.scrub(v) if v else ''}")
-        return out + "?" + "&".join(parts)
+        return self.vault.substitute_known(out + "?" + "&".join(parts))[0]
 
     def render(self, snap, scrub=None, scrub_href=None):
         scrub = scrub or self.scrub
@@ -257,6 +272,27 @@ class Gateway:
 
     # ---------- local-only: the operator's split-screen view ----------
     def state(self):
+        """Read-only telemetry for the watch window.
+
+        It must answer *while* a long command is running -- that is exactly
+        when someone is watching. So it never waits for the browser lock: if a
+        command holds it, the last screenshot is reused and the live counters
+        still move, which is what makes progress visible instead of looking
+        frozen.
+        """
+        busy = not self.lock.acquire(blocking=False)
+        try:
+            if not busy:
+                try:
+                    self.last_shot = self.br.shot()
+                except Exception:
+                    pass
+        finally:
+            if not busy:
+                self.lock.release()
+        return self._state_payload(busy)
+
+    def _state_payload(self, busy=False):
         """Served to the viewer on this machine ONLY. Deliberately not guarded:
         the left pane is the real page, which is the whole point of looking at
         it. Nothing here is reachable through the `gwc` command surface."""
@@ -266,8 +302,14 @@ class Gateway:
             for line in open(dpath).read().splitlines()[-14:]:
                 try: dec.append(json.loads(line))
                 except Exception: pass
+        if busy:
+            return json.dumps({"busy": True, "shot": self.last_shot,
+                               "url": self.last_url, "view": self.last_view,
+                               "cmd": self.last_cmd, "pairs": [], "suspects": {},
+                               "decisions": [], "stats": self._stats()})
         snap = self.br.snapshot()
         ident = lambda x: re.sub(r"\s+", " ", x or "").strip()
+        self.last_url = self.br.js("location.href")
         local = self.render(snap, scrub=ident, scrub_href=lambda h: h or "")
         # the unscrubbed render is free, so use it as the cache key: the polling
         # viewer must not re-run the local model on every tick
@@ -279,16 +321,21 @@ class Gateway:
             susp = self.suspects(local)
             self._pair_key, self._pair_val = local, (pairs, susp)
         return json.dumps({
-            "shot": self.br.shot(),
+            "busy": busy,
+            "shot": self.last_shot,
             "pairs": pairs,
             "suspects": susp,
-            "url": self.br.js("location.href"),
+            "url": self.last_url,
             "view": self.last_view,
             "cmd": self.last_cmd,
             "decisions": dec,
-            "stats": {"vault": len(self.vault.rev), "blocked": self.blocked,
-                      "cached": len(self.clf.cache), "calls": self.clf.calls},
+            "stats": self._stats(),
         })
+
+    def _stats(self):
+        """Plain counters: no browser, no lock, always answerable."""
+        return {"vault": len(self.vault.rev), "blocked": self.blocked,
+                "cached": len(self.clf.cache), "calls": self.clf.calls}
 
     # ---------- commands exposed to the remote model ----------
     def do(self, line):
@@ -296,6 +343,24 @@ class Gateway:
         rest = rest.strip()
         if cmd == "__state":
             return self.state()
+        if cmd == "__why":
+            # Local-only diagnostic: when the guard refuses a view, say which
+            # line still carries plaintext. The refusal alone names the token,
+            # which is not enough to find the hole in the scrubber. Never
+            # reachable through the remote command surface (the __ prefix is
+            # stripped from anything the model can send).
+            snap = self.br.snapshot()
+            self.note_schema(snap)
+            text = self.render(snap)
+            out = []
+            for i, line in enumerate(text.splitlines()):
+                for val in self.vault.secrets():
+                    if val in line and val.strip() not in self.schema:
+                        out.append(f"line {i}: {self.vault.known(val)} survives in: "
+                                   f"{line[:160]}")
+            return "\n".join(out) or "no plaintext in the current render"
+        if cmd == "__stats":
+            return json.dumps(self._stats())
         if cmd != "__state":
             self.last_cmd = line.strip()
         if cmd == "open":
@@ -325,13 +390,17 @@ class Gateway:
                              "\n".join(f"  out/{n}  {bucket(os.path.getsize(os.path.join(OUT_DIR, n)))}"
                                         for n in names))
         if cmd == "audit":
+            # the gateway's own telemetry is egress too: counts go through the
+            # same magnitude buckets as an export summary, or the guard refuses
+            # its own status line once any of them reaches three digits
             return self.emit(
-                f"vault entries: {len(self.vault.rev)}\n"
-                f"local-LLM classifications: {len(self.clf.cache)} cached, "
-                f"{self.clf.calls} this session in {self.clf.batches} parallel passes\n"
+                f"vault entries: {bucket(len(self.vault.rev))}\n"
+                f"local-LLM classifications: {bucket(len(self.clf.cache))} cached, "
+                f"{bucket(self.clf.calls)} this session in "
+                f"{bucket(self.clf.batches)} passes\n"
                 f"verdicts that could not be matched back (forced to DATA): "
-                f"{self.clf.unmatched}\n"
-                f"egress blocks: {self.blocked}")
+                f"{bucket(self.clf.unmatched)}\n"
+                f"egress blocks: {bucket(self.blocked)}")
         return f"unknown command: {cmd}"
 
     def export(self, ref):
@@ -344,7 +413,20 @@ class Gateway:
         if not href:
             return self.emit(f"no downloadable link at {ref}")
         url = href if href.startswith("http") else ORIGIN + href
-        text = self.br.fetch_text(url)
+        same_origin = url.startswith(ORIGIN)
+        if same_origin:
+            # inside the page, so the session cookie goes with it
+            text = self.br.fetch_text(url)
+        else:
+            # a cross-origin download cannot be fetched from the page (CORS),
+            # and needs no session: the gateway retrieves it directly, still
+            # without the bytes ever entering the transcript
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": "ainonymous-gateway"})
+                text = urllib.request.urlopen(req, timeout=120).read().decode(
+                    "utf-8", "replace")
+            except Exception as e:
+                return self.emit(f"download failed: {type(e).__name__}")
         n = len([f for f in os.listdir(OUT_DIR) if f.endswith(".csv")]) + 1
         name = f"export-{n:02d}.csv"
         path = os.path.join(OUT_DIR, name)
@@ -360,23 +442,53 @@ class Gateway:
             f"  (file contents were not read into this transcript)")
 
 
+def handle(gw, c, stop):
+    """One connection, on its own thread.
+
+    Telemetry commands (the __ prefix) deliberately skip the browser lock, so
+    the watch window keeps answering while a long page is being classified.
+    Everything that drives the browser takes the lock, because a single CDP
+    socket cannot serve two callers at once.
+    """
+    try:
+        line = c.recv(65536).decode()
+        if line.strip() == "__quit__":
+            c.sendall(b"bye")
+            stop.set()
+            return
+        try:
+            if line.strip().startswith("__"):
+                out = gw.do(line)
+            else:
+                with gw.lock:
+                    out = gw.do(line)
+        except Exception:
+            out = "error: " + traceback.format_exc(limit=2)[-400:]
+        c.sendall((out or "").encode())
+    except (BrokenPipeError, ConnectionResetError):
+        # the caller hung up early -- a shell pipeline ending in `head` does
+        # this. It must not take the daemon down with it.
+        pass
+    except Exception:
+        traceback.print_exc()
+    finally:
+        try: c.close()
+        except Exception: pass
+
+
 def serve():
     gw = Gateway()
     if os.path.exists(SOCK): os.unlink(SOCK)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    srv.bind(SOCK); srv.listen(8)
+    srv.bind(SOCK); srv.listen(16)
+    stop = threading.Event()
     print("gateway ready", flush=True)
-    while True:
-        c, _ = srv.accept()
+    while not stop.is_set():
         try:
-            line = c.recv(65536).decode()
-            if line.strip() == "__quit__":
-                c.sendall(b"bye"); c.close(); break
-            try: out = gw.do(line)
-            except Exception: out = "error: " + traceback.format_exc(limit=2)[-400:]
-            c.sendall((out or "").encode())
-        finally:
-            c.close()
+            c, _ = srv.accept()
+        except OSError:
+            break
+        threading.Thread(target=handle, args=(gw, c, stop), daemon=True).start()
     gw.br.close()
 
 

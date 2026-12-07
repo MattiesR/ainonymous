@@ -61,5 +61,22 @@ for s, want in [("BE-ANT", "A-A"), ("NL-NB", "A-A"), ("ACC-40001", "A-9"),
                 ("Dashboard", None), ("Sign in", None), ("Reports & exports", None)]:
     check(f"shape({s!r})", shape(s), want)
 
+# 6. substitute_known must not touch the gateway's own pseudonyms, and must
+#    respect word boundaries. A real site's format list contains "OTHER",
+#    which otherwise rewrites the kind of every token into [[OTHER_035]_101].
+v, c = fresh({})
+v.token_for("OTHER", "OTHER")
+name = v.token_for("PERSON", "Ingrid Vandenberghe")
+check("existing pseudonym left intact", v.substitute_known("[e1] h2  [OTHER_008]")[0],
+      "[e1] h2  [OTHER_008]")
+check("held value inside prose substituted",
+      v.substitute_known("naming Ingrid Vandenberghe here")[0],
+      f"naming {name} here")
+check("word boundary respected ('another')",
+      v.substitute_known("the word another must survive")[0],
+      "the word another must survive")
+check("held value alone is substituted", v.substitute_known("OTHER alone")[0],
+      "[OTHER_001] alone")
+
 print(f"\n{'all cohort cases behaved as specified' if not fails else str(fails) + ' FAILED'}")
 sys.exit(1 if fails else 0)

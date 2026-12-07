@@ -27,6 +27,12 @@ SNAPSHOT_JS = r"""
       const rows = Array.from(el.querySelectorAll('tbody tr')).map(
         tr => Array.from(tr.children).map(td => td.textContent.trim()));
       out.push({kind:'table', ref: ref(el), headers, rows});
+      // A table summarised as cell text leaves its links unaddressable, and on
+      // real sites the download links live inside the cells. Emit them as
+      // their own referenced nodes after the table.
+      Array.from(el.querySelectorAll('a[href]')).forEach(a => out.push({
+        kind:'node', ref: ref(a), tag:'a', inTable: true,
+        text: a.textContent.trim().slice(0,160), href: a.getAttribute('href')}));
       return;
     }
     const n = {kind:'node', ref: ref(el), tag, text: own(el) || el.textContent.trim().slice(0,400)};

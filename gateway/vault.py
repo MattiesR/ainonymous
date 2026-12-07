@@ -98,14 +98,42 @@ class Vault:
         containing something judged data on its own -- 'Escalations (no
         reports)' carries '(no reports)' -- and the longer verdict must not
         smuggle the shorter value across.
+
+        Two hard-won constraints:
+
+        * It must never substitute inside an existing pseudonym. A short value
+          such as "OTHER" (a real option in one site's format list) otherwise
+          rewrites the kind of every token into [[OTHER_035]_101], corrupting
+          them and making the guard see plaintext everywhere.
+        * Matches must respect word boundaries, so a held value cannot be
+          rewritten inside a longer unrelated word.
         """
         self.known("")                      # refresh the index
-        out, hit = text, False
-        for real in sorted(self._known, key=len, reverse=True):
-            if len(real) >= 4 and real in out:
-                out = out.replace(real, self._known[real])
-                hit = True
-        return (out, hit)
+        candidates = [r for r in sorted(self._known, key=len, reverse=True)
+                      if len(r) >= 4]
+        if not candidates:
+            return (text, False)
+
+        hit = False
+        out = []
+        # split on existing tokens and leave those spans untouched
+        for part in re.split(r"(" + TOKEN_RE.pattern + r")", text):
+            if not part:
+                continue
+            if TOKEN_RE.fullmatch(part):
+                out.append(part)
+                continue
+            for real in candidates:
+                if real not in part:
+                    continue
+                pat = re.escape(real)
+                if real[0].isalnum(): pat = r"\b" + pat
+                if real[-1].isalnum(): pat = pat + r"\b"
+                new_part, n = re.subn(pat, self._known[real].replace("\\", "\\\\"), part)
+                if n:
+                    part, hit = new_part, True
+            out.append(part)
+        return ("".join(out), hit)
 
     def shapes(self):
         """{collapsed shape -> (kind, token)} for every identifier-shaped value

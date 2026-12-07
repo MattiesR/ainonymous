@@ -81,10 +81,25 @@ def fetch(path, cookie=None, body=None):
         return e.code, dict(e.getheaders()), e.read()
 
 
+def is_local_target():
+    """Only a local development host may ever be sent credentials.
+
+    TARGET_ORIGIN is configurable, and pointing it at a public site is a
+    legitimate thing to do -- but the auto-login below would then post the
+    contents of secrets.json to somebody else's server. Credentials go to
+    localhost and nowhere else, whatever the config says.
+    """
+    host = TARGET.split("://")[-1].split("/")[0].split(":")[0].lower()
+    return (host in ("localhost", "127.0.0.1", "::1", "[::1]")
+            or host.endswith((".localhost", ".test")))
+
+
 def own_session():
     """Sign in on the operator's behalf so the follower can render a page even
     when the left window has not been used yet. Credentials come from the same
     local secrets file the gateway uses; they are never rendered."""
+    if not is_local_target():
+        return ""                  # a public target is browsed anonymously
     try:
         creds = json.load(open(os.path.join(HERE, "secrets.json")))
     except Exception:
