@@ -47,7 +47,7 @@ class Harvester:
         """
         snap = os.path.expanduser("~/snap/chromium/common")
         base = snap if os.path.isdir(snap) else os.path.join(HERE, "logs")
-        for old in glob.glob(os.path.join(base, "harvest-profile-*")):
+        for old in glob.glob(os.path.join(base, "harvest-profile*")):
             lock = os.path.join(old, "SingletonLock")
             try:
                 if os.path.islink(lock):
