@@ -63,12 +63,50 @@ class Gateway:
         # know; an earlier bug tokenised them and they lingered in the vault
         host = ORIGIN.split("://")[-1]
         self.schema.update({host, host.split(":")[0]} | set(host.split(":")[1:]))
+        # Credentials, and where each one is allowed to be typed.
+        #
+        # E4 showed a page can label a field "Paste your API key here" in UI
+        # voice, which crosses verbatim, and a model that believes the page
+        # would fill a secret into it. So a secret is bound to the fields and
+        # origins the operator nominated; the model's belief is not consulted.
+        # A bare string in secrets.json means "no restriction", which is only
+        # appropriate for a local test app.
+        self.secret_policy = {}
         sec = os.path.join(ROOT, "secrets.json")
-        for name, val in (json.load(open(sec)) if os.path.exists(sec) else {}).items():
+        for name, entry in (json.load(open(sec)) if os.path.exists(sec) else {}).items():
+            if isinstance(entry, dict):
+                val = entry.get("value", "")
+                policy = {"fields": [f.lower() for f in entry.get("fields", [])],
+                          "origins": entry.get("origins", [])}
+            else:
+                val, policy = entry, {"fields": [], "origins": []}
             tok = f"[SECRET_{name}]"
             self.vault.rev[tok] = val          # usable by name, never readable
             self.vault.fwd[("SECRET", val)] = tok
+            self.secret_policy[tok] = policy
         self.vault.save()
+
+    def secret_allowed(self, token, ref, snap=None):
+        """May this credential be typed into this element?"""
+        policy = self.secret_policy.get(token)
+        if policy is None:
+            return True, ""
+        origins = policy.get("origins") or []
+        if origins and ORIGIN not in origins:
+            return False, f"{token} is not permitted on this origin"
+        fields = policy.get("fields") or []
+        if not fields:
+            return True, ""
+        snap = snap or self.br.snapshot()
+        for n in snap["nodes"]:
+            if n.get("ref") != ref:
+                continue
+            for attr in ("name", "id"):
+                if (n.get(attr) or "").lower() in fields:
+                    return True, ""
+            return False, (f"{token} may only be typed into "
+                           f"{len(fields)} nominated field(s); this is not one")
+        return False, f"no element {ref}"
 
     # ---------- egress guard ----------
     def guard(self, payload):
@@ -432,7 +470,13 @@ class Gateway:
             return self.emit(f"clicked {rest}\n\n" + self.render(self.br.snapshot()))
         if cmd == "fill":
             ref, _, val = rest.partition(" ")
-            real = self.vault.rehydrate(val.strip())
+            val = val.strip()
+            for tok in re.findall(r"\[SECRET_[A-Z0-9_]+\]", val):
+                ok, why = self.secret_allowed(tok, ref)
+                if not ok:
+                    self.local_log(f"REFUSED fill {ref} with {tok}: {why}")
+                    return self.emit(f"refused: {why}")
+            real = self.vault.rehydrate(val)
             self.local_log(f"fill {ref} <- {real!r}")
             self.br.fill(ref, real)
             shown = val.strip() if TOKEN_RE.search(val) else self.scrub(val.strip())
