@@ -45,19 +45,44 @@ check("PascalCase is not evidence ('MargotLambrechts')",
 check("whitespace always disqualifies", vocabulary_shape("Margot Lambrechts", det), False)
 
 # --- registry behaviour ------------------------------------------------------
+# Shape alone no longer approves anything: the canary corpus pushed
+# "Calder-Winthrope" through a name= attribute, and kebab case would have waved
+# it past. A literal must also recur, because a field name recurs across an
+# application while an exfiltration payload is written once.
 d = tempfile.mkdtemp()
 r = Registry(os.path.join(d, "vocab.json"), os.path.join(d, "pending.json"))
 
-check("verified header is approved", r.consider("case_id", det), True)
+check("shape-verified, first sighting: refused",
+      r.consider("case_id", det, "/one"), False)
+check("  same page again: still refused (one context)",
+      r.consider("case_id", det, "/one"), False)
+check("  second distinct page: approved",
+      r.consider("case_id", det, "/two"), True)
 check("  and is remembered", r.allows("case_id"), True)
-check("unverified header is refused", r.consider("Margot Lambrechts", det), False)
+
+check("a shipped safe word needs no corroboration",
+      r.consider("amount", det, "/one"), True)
+
+check("unverified literal is refused", r.consider("Margot Lambrechts", det, "/one"), False)
+check("  and stays refused however often it recurs",
+      any(r.consider("Margot Lambrechts", det, f"/p{i}") for i in range(5)), False)
 check("  and is queued for review", "Margot Lambrechts" in r.pending, True)
 check("  and is NOT approved", r.allows("Margot Lambrechts"), False)
 
-# an operator may promote one by hand; the page may never promote itself
+# strict mode: shape never approves, only the operator does
+rs = Registry(os.path.join(d, "s-vocab.json"), os.path.join(d, "s-pending.json"),
+              strict=True)
+check("strict mode refuses shape-verified literals",
+      any(rs.consider("case_id", det, f"/p{i}") for i in range(4)), False)
+rs.approved.add("case_id")
+check("  operator approval still honoured in strict mode", rs.allows("case_id"), True)
+
+# state survives a restart, and the page can never promote itself
 r2 = Registry(os.path.join(d, "vocab.json"), os.path.join(d, "pending.json"))
 check("approvals survive a restart", r2.allows("case_id"), True)
 check("pending survives a restart", "Margot Lambrechts" in r2.pending, True)
+check("  with the contexts that proposed it",
+      len(r2.pending.get("Margot Lambrechts", [])) >= 2, True)
 r2.approved.add("Date of birth")
 check("operator may approve prose by hand", r2.allows("Date of birth"), True)
 
