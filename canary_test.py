@@ -46,6 +46,10 @@ def main():
 
     canaries = json.load(open(CANARIES))
     run(f"cd {ROOT} && ./gwc open /")
+    # the manifest of the COLD render: by the second render every string is
+    # cached, so there is legitimately nothing left to prewarm and asserting
+    # there would be asserting the wrong thing
+    cold = json.loads(run(f"cd {ROOT} && ./gwc __manifest").stdout or "{}")
     run(f"cd {ROOT} && ./gwc view")
     egress = open(EGRESS).read() if os.path.exists(EGRESS) else ""
 
@@ -71,6 +75,36 @@ def main():
     print(f"withheld        : {len(canaries) - len(leaks) - len(accepted_crossings)}")
     print(f"accepted        : {len(accepted_crossings)} {accepted_crossings}")
     print(f"findings        : {len(leaks)} {leaks}")
+
+    # Which controls actually fired. A control that silently stopped running is
+    # invisible in the output -- that is how `self._raw = scrub is not
+    # self.scrub` skipped the prewarm pass and the slot cohorts for days with
+    # every suite green. These are asserted, not just printed.
+    warm = json.loads(run(f"cd {ROOT} && ./gwc __manifest").stdout or "{}")
+    print()
+    print("control-execution manifest (cold render / warm render)")
+    for k in sorted(set(cold) | set(warm)):
+        print(f"  {k:22s} {cold.get(k, 0):>6} / {warm.get(k, 0)}")
+    man = cold
+
+    expected = {
+        "prewarm_passes":      lambda v: v >= 1,
+        "verifier_rejections": lambda v: v == 0,
+        "egress_blocks":       lambda v: v == 0,
+        "registry_pending":    lambda v: v >= 1,
+    }
+    # Deliberately NOT asserted here: slot_cohort. Whether it fires depends on
+    # the local model judging some cell harmless for its neighbours to
+    # condemn, and qwen called even a bare "open" data, so the control had
+    # nothing to do. An integration assertion on an LLM-dependent control is
+    # flaky by construction; cohort_test.py asserts it against a scripted
+    # classifier instead, which is deterministic. The canary for that column
+    # still checks the output, which is what matters here.
+    broken = [k for k, ok in expected.items() if not ok(man.get(k, 0))]
+    print(f"controls asserted : {len(expected) - len(broken)}/{len(expected)}"
+          + (f"  BROKEN: {broken}" if broken else ""))
+    if broken:
+        leaks.extend(f"control:{k}" for k in broken)
 
     for p in procs:
         p.terminate()

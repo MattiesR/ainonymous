@@ -451,10 +451,32 @@ A page that plants a unique, detector-invisible sentinel in **every** channel
 above. CI asserts zero sentinels in the outbound transcript. Any new channel
 without a sentinel is a CI failure.
 
-### 7.3 Control-execution manifest
-Each render emits a manifest of which rules fired (detectors, registry hits,
-cohorts, LLM calls, verifier verdict). CI asserts the expected controls ran.
+### 7.3 Control-execution manifest *(built)*
+Each render reports which controls fired — detector hits, prewarm passes and
+strings, LLM calls, sticky-vault hits, substring substitutions, slot and shape
+cohorts, registry approvals and pending candidates, prose words, egress blocks,
+verifier rejections — via `gwc __manifest`, and the canary sweep asserts them.
 This is the test that would have caught §3.6.
+
+Two things it taught immediately:
+
+- **Assert on the cold render.** The first version asserted after a second
+  render, by which point every string is cached and there is legitimately
+  nothing to prewarm. It reported a control as broken that was merely idle.
+- **Do not integration-assert an LLM-dependent control.** `slot_cohort` only
+  fires when the classifier judges some cell harmless for its neighbours to
+  condemn — and qwen called even a bare `open` data, so there was nothing to
+  condemn. That assertion is flaky by construction; it belongs in
+  `cohort_test.py` against a scripted classifier, where it is deterministic.
+  The canary for that column still checks the output, which is the part that
+  matters.
+
+The manifest also earned its keep on its first real run by showing
+`verifier_rejections: 1`, which turned out to be three encoder/verifier
+disagreements — two tokenizer artefacts and **one real channel the canary
+corpus had missed: query *keys***. `?IngridVandenberghe=1` would have carried a
+record across. Keys now go through the registry like any other page-supplied
+literal, and the corpus has a canary for them.
 
 ### 7.4 Utility benchmark
 The blind-harvest task on a freshly seeded portal: exports found / exports

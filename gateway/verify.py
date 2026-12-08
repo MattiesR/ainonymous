@@ -50,6 +50,8 @@ LEXICON = {
     "(contents", "never", "leave", "machine):", "out/", "no", "downloadable",
     "at", "unknown", "command:", "navigation", "is", "pinned", "the",
     "configured", "target", "origin", "download", "failed:",
+    # a URL scheme is structure, not content
+    "http:", "https:",
     "cached", "verifier", "rejections:", "prose", "words", "last", "view:",
     "contents", "shape", "columns:", "entries", "available",
     # refusal vocabulary
@@ -83,6 +85,16 @@ def words(text):
             if raw:
                 out.append((i, raw))
     return out
+
+
+def _strip(w):
+    """Remove the decorations the encoder hangs off a pseudonym: a magnitude
+    hint ([NUMBER_001]~4d) or a file extension ([PERSON_010].csv)."""
+    bare = re.sub(r"~\d+d$", "", w)
+    if not bare:
+        return w                      # the hint was the whole word
+    m = re.match(r"^(\[[A-Z][A-Z0-9_]*_\d{3,}\])\.[A-Za-z0-9]{1,5}$", bare)
+    return m.group(1) if m else bare
 
 
 def verify(text, vault_tokens, approved, origin, extra_ok=(),
@@ -120,6 +132,9 @@ def _unknown(text, vault_tokens, approved, origin, extra_ok=()):
         if w in LEXICON or w.lower() in LEXICON:
             continue
         if REF.match(w) or MAG.match(w) or HINT.match(w):
+            continue
+        w = _strip(w)                 # [NUMBER_001]~4d, [PERSON_010].csv
+        if w in LEXICON or REF.match(w) or MAG.match(w) or HINT.match(w):
             continue
         if TOKEN.match(w):
             if w in vault_tokens:

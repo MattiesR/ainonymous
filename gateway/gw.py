@@ -18,7 +18,8 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from vault import Vault, TOKEN_RE          # noqa: E402
-from scrubber import LocalClassifier, scrub_text, scrub_cohort, regex_hits  # noqa: E402
+from scrubber import (LocalClassifier, scrub_text, scrub_cohort, regex_hits,
+                      STATS)                # noqa: E402
 from vocab import Registry                 # noqa: E402
 from verify import verify                  # noqa: E402
 from browser import Browser                # noqa: E402
@@ -64,6 +65,7 @@ class Gateway:
         self.blocked = 0
         self.rejected = 0
         self.prose_words = 0
+        self.manifest = {}
         self.last_view = "(no command run yet)"
         self.last_cmd = ""
         self.lock = threading.RLock()      # only one caller may drive the browser
@@ -323,7 +325,11 @@ class Gateway:
         parts = []
         for kv in q.split("&"):
             k, _, v = kv.partition("=")
-            parts.append(f"{k}={self.scrub(v) if v else ''}")
+            # a query KEY names a field, so it is schema -- but the page writes
+            # it, and `?IngridVandenberghe=1` would carry a record across. The
+            # verifier caught this one; it goes through the registry like any
+            # other page-supplied literal.
+            parts.append(f"{self.literal(k, 'QUERYKEY')}={self.scrub(v) if v else ''}")
         return self.vault.substitute_known(out + "?" + "&".join(parts))[0]
 
     def render(self, snap, scrub=None, scrub_href=None, raw=False):
@@ -343,13 +349,18 @@ class Gateway:
         self.scrub, self.scrub_href = scrub, scrub_href
         self._raw = raw
         try:
-            if not self._raw:
+            if not raw:
+                STATS.clear()
                 self.note_schema(snap)
                 self.prewarm(snap)
             return self._render(snap)
         finally:
             self.scrub, self.scrub_href = self_scrub, self_href
             self._raw = False
+            if not raw:
+                self.manifest = dict(STATS)
+                self.manifest["registry_approved"] = len(self.registry.approved)
+                self.manifest["registry_pending"] = len(self.registry.pending)
 
     def prewarm(self, snap):
         """Collect every string on the page and judge them in batches before
@@ -518,6 +529,15 @@ class Gateway:
                         out.append(f"line {i}: {self.vault.known(val)} survives in: "
                                    f"{line[:160]}")
             return "\n".join(out) or "no plaintext in the current render"
+        if cmd == "__manifest":
+            # Which controls fired on the last render. CI asserts this, because
+            # a silent control is indistinguishable from a working one in the
+            # output alone.
+            m = dict(getattr(self, "manifest", {}))
+            m["prose_words"] = self.prose_words
+            m["verifier_rejections"] = self.rejected
+            m["egress_blocks"] = self.blocked
+            return json.dumps(m, sort_keys=True)
         if cmd == "__stats":
             return json.dumps(self._stats())
         if cmd != "__state":

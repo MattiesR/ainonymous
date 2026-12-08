@@ -9,7 +9,14 @@ Policy is deny-by-default: a text node reaches the remote model verbatim only
 if stage 1 found no pattern in it AND the local LLM calls it application
 chrome. Everything else becomes a stable pseudonym from the vault.
 """
-import concurrent.futures as cf, json, re, os, hashlib, urllib.request
+import collections, concurrent.futures as cf, json, re, os, hashlib, urllib.request
+
+# Which controls actually fired. Checking outputs cannot see a control that
+# stopped running: `self._raw = scrub is not self.scrub` was always True, so
+# the prewarm pass and the slot-cohort rules were skipped for days with every
+# test green. The gateway resets this per render and reports it, and CI asserts
+# the expected controls ran.
+STATS = collections.Counter()
 from vault import shape
 
 OLLAMA = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
@@ -107,6 +114,8 @@ class LocalClassifier:
                 todo.append(t)
         if not todo:
             return 0
+        STATS["prewarm_passes"] += 1
+        STATS["prewarm_strings"] += len(todo)
         self.batches += 1
         with cf.ThreadPoolExecutor(WORKERS) as ex:
             list(ex.map(self.classify, todo))
@@ -145,6 +154,7 @@ class LocalClassifier:
             cls, kind = "DATA", "OTHER"
         kind = kind if kind in {"PERSON","ORG","PLACE","FREETEXT","IDENT","OTHER"} else "OTHER"
         self.calls += 1
+        STATS["llm_calls"] += 1
         self.cache[key] = [cls, kind]
         self._save()
         return cls, kind
@@ -184,6 +194,7 @@ def scrub_text(text, vault, clf):
         return "", 0
     hits = regex_hits(text)
     if hits:
+        STATS["detector_hits"] += len(hits)
         # pattern found: tokenise the matches, then judge what is left over
         out, pos, n = [], 0, 0
         for s, e, kind, val in hits:
@@ -208,11 +219,13 @@ def scrub_text(text, vault, clf):
         return "".join(out), n
     held = vault.known(text)
     if held:                      # already judged data once: that is final
+        STATS["vault_sticky"] += 1
         return held, 1
     cls, kind = clf.classify(text)
     if cls == "CHROME":
         swapped, hit = vault.substitute_known(text)
         if hit:
+            STATS["vault_substring"] += 1
             clf._explain(text, "DATA", "OTHER", "vault-substring")
             return swapped, 1
         # The classifier judges one string with no idea what its neighbours are.
@@ -221,6 +234,7 @@ def scrub_text(text, vault, clf):
         # the same kind of thing, whatever the model said about either alone.
         sib = vault.shapes().get(shape(text))
         if sib:
+            STATS["shape_cohort"] += 1
             clf._explain(text, "DATA", sib[0], "shape-cohort")
             return vault.token_for(sib[0], text), 1
         clf._explain(text, cls, kind, "qwen")

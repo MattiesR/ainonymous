@@ -27,12 +27,17 @@ CANARIES = {
     "aria_label":       "Soriel Pentraeth",
     "table_header":     "Marrek Olvanney",
     "table_cell":       "Lorcan Mirabeau",
+    # a column holding one record and one innocuous-looking word: the slot
+    # cohort must condemn the whole column, so the bare word does not cross
+    # just because it looks harmless on its own
+    "cohort_sibling":   "Perrin Oakhurst",
     "select_option":    "Ferris Dunmoyle",
     "input_name":       "Calder Winthrope",
     "input_id":         "Ysolde Ravencroft",
     "label_text":       "Idris Fenwarrow",
     "href_path":        "Ketch Maldrin",
     "href_query_value": "Wendel Ashgrove",
+    "href_query_key":   "Rowan Castellane",
     "href_external":    "Ulvaris Thornbeck",
     "download_name":    "Olwen Trescothick",
     "button_text":      "Garrick Hollowmere",
@@ -63,11 +68,16 @@ PAGE = f"""<!doctype html><html><head><meta charset=utf-8>
 <button aria-label="{CANARIES['aria_label']}">icon</button>
 <table>
   <thead><tr><th>case_id</th><th>{CANARIES['table_header']}</th></tr></thead>
-  <tbody><tr><td>CS-001</td><td>{CANARIES['table_cell']}</td></tr></tbody>
+  <tbody>
+    <tr><td>CS-001</td><td>{CANARIES['table_cell']}</td></tr>
+    <tr><td>CS-002</td><td>{CANARIES['cohort_sibling']}</td></tr>
+    <tr><td>CS-003</td><td>open</td></tr>
+  </tbody>
 </table>
 <ul>
   <li><a href="/{slug(CANARIES['href_path'])}/detail">path canary</a></li>
   <li><a href="/search?q={CANARIES['href_query_value'].replace(' ', '+')}">query canary</a></li>
+  <li><a href="/search?{slug(CANARIES['href_query_key'])}=1">query key canary</a></li>
   <li><a href="https://{slug(CANARIES['href_external']).lower()}.example/x">external canary</a></li>
   <li><a href="/dl/{slug(CANARIES['download_name'])}.csv">download canary</a></li>
 </ul>
