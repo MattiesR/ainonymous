@@ -21,6 +21,18 @@ operator to promote if they are genuinely schema.
 """
 import json, os, re
 
+# A page controls its own markup, so identifier shape is weak evidence: the
+# canary corpus pushed "Calder-Winthrope" through a name= attribute and kebab
+# case alone would have waved it past. Corroboration raises the cost: a real
+# field name or column recurs across the application, while an exfiltration
+# payload is written once. A literal is approved on shape only after it has
+# been seen in this many distinct page contexts.
+CORROBORATE = int(os.environ.get("VOCAB_CORROBORATE", "2"))
+
+# Registry-only mode: shape never approves anything. The correct setting for a
+# deployment whose records are names, where no shape test can be trusted.
+STRICT = os.environ.get("VOCAB_STRICT", "") not in ("", "0", "false", "no")
+
 # Machine-shaped identifiers only. A separator (case_id, total-eur, a.b) or a
 # lowerCamel hump (amountEur) is evidence that a human did not write it as
 # prose. A BARE word is not: 'Ingrid' is shaped exactly like 'Region', and
@@ -64,43 +76,73 @@ def vocabulary_shape(s, detectors=None):
 
 
 class Registry:
-    """The operator's reviewed vocabulary, plus a queue of candidates."""
+    """The operator's reviewed vocabulary, plus a corroboration queue.
 
-    def __init__(self, approved_path, pending_path):
+    Three ways a literal becomes crossable, in descending trust:
+
+      1. the operator put it in vocabulary.json (always honoured),
+      2. it is in SAFE_WORDS (shipped, reviewed here, not page-derived),
+      3. it is machine-shaped AND has been seen in CORROBORATE distinct page
+         contexts (off in STRICT mode).
+
+    Candidates waiting on (3) sit in schema-pending.json with the contexts that
+    have sighted them, so the operator can see what is being proposed and why.
+    """
+
+    def __init__(self, approved_path, pending_path, strict=None, corroborate=None):
         self.approved_path = approved_path
         self.pending_path = pending_path
-        self.approved = set(self._load(approved_path))
-        self.pending = set(self._load(pending_path))
+        self.strict = STRICT if strict is None else strict
+        self.corroborate = CORROBORATE if corroborate is None else corroborate
+        self.approved = set(self._load(approved_path, []))
+        raw = self._load(pending_path, {})
+        # tolerate the older list-shaped file
+        self.pending = {k: [] for k in raw} if isinstance(raw, list) else {
+            k: list(v) for k, v in raw.items()}
 
     @staticmethod
-    def _load(path):
+    def _load(path, default):
         try:
             return json.load(open(path))
         except Exception:
-            return []
+            return default
 
-    def _save(self, path, values):
+    def _save(self, path, value):
         tmp = path + ".tmp"
         with open(tmp, "w") as f:
-            json.dump(sorted(values), f, indent=1)
+            json.dump(value, f, indent=1, sort_keys=True)
         os.replace(tmp, path)
 
     def allows(self, s):
         return (s or "").strip() in self.approved
 
-    def consider(self, s, detectors=None):
-        """Decide a candidate literal from the page. Returns True if it may
-        cross verbatim; otherwise queues it for review and returns False."""
+    def consider(self, s, detectors=None, context=None):
+        """May this page-supplied literal cross verbatim?"""
         s = (s or "").strip()
         if not s:
             return False
         if s in self.approved:
             return True
-        if vocabulary_shape(s, detectors):
-            self.approved.add(s)            # shape-verified, not page-trusted
-            self._save(self.approved_path, self.approved)
+        if s.lower() in SAFE_WORDS:
+            self.approved.add(s)
+            self._save(self.approved_path, sorted(self.approved))
             return True
-        if s not in self.pending:
-            self.pending.add(s)
+        if self.strict or not vocabulary_shape(s, detectors):
+            self._queue(s, context)
+            return False
+        seen = self._queue(s, context)
+        if len(seen) >= self.corroborate:
+            self.approved.add(s)
+            self.pending.pop(s, None)
+            self._save(self.approved_path, sorted(self.approved))
             self._save(self.pending_path, self.pending)
+            return True
         return False
+
+    def _queue(self, s, context):
+        seen = self.pending.setdefault(s, [])
+        ctx = context or "?"
+        if ctx not in seen:
+            seen.append(ctx)
+            self._save(self.pending_path, self.pending)
+        return seen

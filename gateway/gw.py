@@ -129,27 +129,35 @@ class Gateway:
         the page crossed verbatim, because the old code added any header to the
         allowlist and the guard then skipped it.
         """
-        det = lambda x: bool(regex_hits(x))
         for n in snap["nodes"]:
             if n["kind"] != "table":
                 continue
             for h in n.get("headers") or []:
-                h = h.strip()
-                if not h or h in self.schema:
-                    continue
-                if self.registry.consider(h, det):
-                    self.schema.add(h)
-                    self._save_schema()
+                self.literal(h, "HEADER")
 
     def header(self, h):
         """A header as the model may see it: verbatim if verified, else a
         stable pseudonym that still says it is a column label."""
-        h = (h or "").strip()
-        if not h:
-            return h
-        if h in self.schema:
-            return h
-        return self.vault.token_for("HEADER", h)
+        return self.literal(h, "HEADER")
+
+    def literal(self, s, kind):
+        """A page-supplied literal the model would benefit from reading, run
+        through the registry. Field names and column names are the two places
+        where literal text is worth the risk -- a form whose fields are
+        [FIELD_1]..[FIELD_9] is much harder to drive -- so they are verified,
+        never trusted. E2 found name= and id= crossing with no check at all.
+        """
+        s = (s or "").strip()
+        if not s:
+            return s
+        if s in self.schema:
+            return s
+        if self.registry.consider(s, lambda x: bool(regex_hits(x)),
+                                  context=getattr(self, "_ctx", None)):
+            self.schema.add(s)
+            self._save_schema()
+            return s
+        return self.vault.token_for(kind, s)
 
     def _save_schema(self):
         json.dump(sorted(self.schema), open(SCHEMA_F, "w"), indent=1)
@@ -194,7 +202,17 @@ class Gateway:
             held = self.vault.known(seg) if seg else None
             if held:
                 segs.append(held)
-            elif seg and (any(c.isdigit() for c in seg) or len(seg) >= 16):
+            elif seg and not (any(c.isdigit() for c in seg) or len(seg) >= 16):
+                # A word-shaped segment is the application's own path
+                # vocabulary and the model navigates much better for being
+                # able to read it -- but the page writes it, so E2 pushed a
+                # sentinel through here. Same treatment as a field name: the
+                # registry decides, and a segment that recurs across the site
+                # is approved while a one-shot payload stays a pseudonym.
+                # Navigation is unaffected either way: `open /[PATHSEG_7]/x`
+                # is rehydrated locally.
+                segs.append(self.literal(seg, "PATHSEG"))
+            elif seg:
                 name, dot, ext = seg.rpartition(".")
                 if dot and len(ext) <= 5:
                     segs.append(self.scrub(name) + "." + ext)
@@ -249,6 +267,7 @@ class Gateway:
         return self.clf.prewarm([t for t in texts if t])
 
     def _render(self, snap):
+        self._ctx = (snap.get("url") or "").split("?")[0]
         L = [f"url: {self.scrub_href(snap['url'])}", f"title: {self.scrub(snap['title'])}", ""]
         for n in snap["nodes"]:
             if n["kind"] == "table":
@@ -268,7 +287,9 @@ class Gateway:
             t = n["tag"]
             txt = self.scrub(n.get("text", ""))
             if t in ("input", "select", "textarea"):
-                bits = [f"[{n['ref']}] {t}", f"name={n.get('name')}", f"id={n.get('id')}"]
+                bits = [f"[{n['ref']}] {t}",
+                        f"name={self.literal(n.get('name'), 'FIELD')}",
+                        f"id={self.literal(n.get('id'), 'FIELD')}"]
                 if n.get("label"): bits.append(f"label={self.scrub(n['label'])!r}")
                 if n.get("type"): bits.append(f"type={n['type']}")
                 if n.get("value"): bits.append(f"value={self.scrub(n['value'])!r}")
