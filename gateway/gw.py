@@ -19,6 +19,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from vault import Vault, TOKEN_RE          # noqa: E402
 from scrubber import LocalClassifier, scrub_text, scrub_cohort, regex_hits  # noqa: E402
+from vocab import Registry                 # noqa: E402
 from browser import Browser                # noqa: E402
 
 SOCK      = os.environ.get("GW_SOCK",
@@ -28,6 +29,8 @@ CACHE_F   = os.path.join(ROOT, "logs", "clf-cache.json")
 EGRESS_F  = os.path.join(ROOT, "logs", "egress.log")   # exactly what the remote side saw
 LOCAL_F   = os.path.join(ROOT, "logs", "local.log")    # operator-only, stays here
 SCHEMA_F  = os.path.join(ROOT, "logs", "schema.json")  # column names seen as headers
+VOCAB_F   = os.path.join(ROOT, "logs", "vocabulary.json")        # reviewed literals
+PENDING_F = os.path.join(ROOT, "logs", "schema-pending.json")    # awaiting review
 OUT_DIR   = os.path.join(ROOT, "out")
 ORIGIN    = os.environ.get("TARGET_ORIGIN", "http://127.0.0.1:8711")
 
@@ -55,6 +58,7 @@ class Gateway:
         self.last_shot = ""                # kept so telemetry never needs the browser
         self.last_url = ""
         self.schema = set(json.load(open(SCHEMA_F)) if os.path.exists(SCHEMA_F) else [])
+        self.registry = Registry(VOCAB_F, PENDING_F)
         # the target's own host and port are configuration both sides already
         # know; an earlier bug tokenised them and they lingered in the vault
         host = ORIGIN.split("://")[-1]
@@ -112,20 +116,40 @@ class Gateway:
         return scrub_text(s, self.vault, self.clf)[0]
 
     def note_schema(self, snap):
-        """Column headers are the app's schema, not its records, and the model
-        needs them to make sense of a table. But the same word can turn up
-        alone elsewhere on the site and be judged data there -- 'assignee',
-        'cost_eur' -- and once the vault holds it, the sticky-verdict rule and
-        the headers-are-schema rule contradict each other. Headers win: a
-        string seen as a header is schema from then on, here and in the guard.
+        """Decide which column headers may cross verbatim.
+
+        Headers are the one place the model genuinely needs literal text, and
+        they come from the page -- so they are *verified*, not trusted. A
+        header crosses only if the operator's registry holds it or it is
+        shaped like a machine identifier (gateway/vocab.py). Anything else is
+        pseudonymised as a HEADER and queued for review, so the model still
+        sees the column structure without learning its text.
+
+        E1: before this, a <th>Margot Lambrechts</th> appearing nowhere else on
+        the page crossed verbatim, because the old code added any header to the
+        allowlist and the guard then skipped it.
         """
+        det = lambda x: bool(regex_hits(x))
         for n in snap["nodes"]:
-            if n["kind"] == "table":
-                for h in n.get("headers") or []:
-                    h = h.strip()
-                    if h and h not in self.schema:
-                        self.schema.add(h)
-                        self._save_schema()
+            if n["kind"] != "table":
+                continue
+            for h in n.get("headers") or []:
+                h = h.strip()
+                if not h or h in self.schema:
+                    continue
+                if self.registry.consider(h, det):
+                    self.schema.add(h)
+                    self._save_schema()
+
+    def header(self, h):
+        """A header as the model may see it: verbatim if verified, else a
+        stable pseudonym that still says it is a column label."""
+        h = (h or "").strip()
+        if not h:
+            return h
+        if h in self.schema:
+            return h
+        return self.vault.token_for("HEADER", h)
 
     def _save_schema(self):
         json.dump(sorted(self.schema), open(SCHEMA_F, "w"), indent=1)
@@ -187,12 +211,22 @@ class Gateway:
             parts.append(f"{k}={self.scrub(v) if v else ''}")
         return self.vault.substitute_known(out + "?" + "&".join(parts))[0]
 
-    def render(self, snap, scrub=None, scrub_href=None):
+    def render(self, snap, scrub=None, scrub_href=None, raw=False):
+        """Render a snapshot. `raw=True` is the operator-only unscrubbed view
+        used by the split screen; it must be stated explicitly.
+
+        It used to be inferred with `scrub is not self.scrub`, which is always
+        True: Python builds a fresh bound method on every attribute access. So
+        every normal render took the raw branch, silently skipping the prewarm
+        pass and the slot-cohort rules for weeks. Inferring a mode from object
+        identity is how a security control gets disabled without a test
+        failing -- modes are parameters now.
+        """
         scrub = scrub or self.scrub
         scrub_href = scrub_href or self.scrub_href
         self_scrub, self_href = self.scrub, self.scrub_href
         self.scrub, self.scrub_href = scrub, scrub_href
-        self._raw = scrub is not self_scrub
+        self._raw = raw
         try:
             if not self._raw:
                 self.note_schema(snap)
@@ -218,7 +252,7 @@ class Gateway:
         L = [f"url: {self.scrub_href(snap['url'])}", f"title: {self.scrub(snap['title'])}", ""]
         for n in snap["nodes"]:
             if n["kind"] == "table":
-                hs = " | ".join(n["headers"])     # headers are schema, kept verbatim
+                hs = " | ".join(self.header(h) for h in n["headers"])
                 L.append(f"[{n['ref']}] table  cols: {hs}")
                 rows = n["rows"]
                 width = max((len(r) for r in rows), default=0)
@@ -310,7 +344,7 @@ class Gateway:
         snap = self.br.snapshot()
         ident = lambda x: re.sub(r"\s+", " ", x or "").strip()
         self.last_url = self.br.js("location.href")
-        local = self.render(snap, scrub=ident, scrub_href=lambda h: h or "")
+        local = self.render(snap, scrub=ident, scrub_href=lambda h: h or "", raw=True)
         # the unscrubbed render is free, so use it as the cache key: the polling
         # viewer must not re-run the local model on every tick
         if getattr(self, "_pair_key", None) == local:

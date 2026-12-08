@@ -12,3 +12,7 @@ secrets.json
 .venv/
 __pycache__/
 *.pyc
+
+# registry state is per-deployment, reviewed locally
+logs/vocabulary.json
+logs/schema-pending.json

@@ -103,7 +103,7 @@ class LocalClassifier:
             if t in seen:
                 continue
             seen.add(t)
-            if hashlib.sha256(t.encode()).hexdigest()[:16] not in self.cache:
+            if self._key(t) not in self.cache:
                 todo.append(t)
         if not todo:
             return 0
@@ -112,8 +112,15 @@ class LocalClassifier:
             list(ex.map(self.classify, todo))
         return len(todo)
 
+    def _key(self, text):
+        """Cache key includes the model: a verdict is only valid for the model
+        that gave it. Keyed by string alone, swapping or re-quantising the
+        local model would silently inherit every stale verdict -- including the
+        wrong ones that the cohort rules were added to cover for."""
+        return hashlib.sha256(f"{self.model}\x00{text}".encode()).hexdigest()[:16]
+
     def classify(self, text):
-        key = hashlib.sha256(text.encode()).hexdigest()[:16]
+        key = self._key(text)
         if key in self.cache:
             return tuple(self.cache[key])
         body = json.dumps({

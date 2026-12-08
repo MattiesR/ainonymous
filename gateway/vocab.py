@@ -1,0 +1,106 @@
+"""
+Which literals may cross the boundary verbatim.
+
+The gateway lets a table's column headers through unpseudonymised, because a
+model cannot read a table whose columns are [OTHER_12] | [OTHER_13]. But the
+headers come from the page, and a page is untrusted input. E1 showed the
+consequence: a <th> containing "Margot Lambrechts" -- a name appearing nowhere
+else, so never in the vault, and matching no detector -- crossed verbatim while
+the same value in a <td> was pseudonymised correctly.
+
+An allowlist populated from untrusted input is not an allowlist. So a literal
+crosses only if it is either:
+
+  1. in the operator's reviewed registry (vocabulary.json), or
+  2. shaped like a machine identifier, which records almost never are.
+
+Everything else is pseudonymised with a kind that still says what it was, so
+the model sees [HEADER_003] and knows it is a column label without learning
+its text. Rejected candidates are written to schema-pending.json for the
+operator to promote if they are genuinely schema.
+"""
+import json, os, re
+
+# Machine-shaped identifiers only. A separator (case_id, total-eur, a.b) or a
+# lowerCamel hump (amountEur) is evidence that a human did not write it as
+# prose. A BARE word is not: 'Ingrid' is shaped exactly like 'Region', and
+# 'MargotLambrechts' is shaped exactly like a class name. Bare words must come
+# from SAFE_WORDS or the operator's registry, never from the page.
+SEPARATED = re.compile(r"^[A-Za-z][A-Za-z0-9]*(?:[_.\-][A-Za-z0-9]+)+$")
+LOWER_CAMEL = re.compile(r"^[a-z][a-z0-9]*(?:[A-Z][a-z0-9]*)+$")
+
+# a few single words that are unmistakably interface vocabulary
+SAFE_WORDS = {
+    "id", "name", "date", "time", "type", "status", "total", "amount", "count",
+    "value", "format", "link", "preview", "updated", "created", "modified",
+    "description", "notes", "note", "owner", "region", "subject", "title",
+    "email", "phone", "address", "quantity", "price", "currency", "period",
+    "start", "end", "due", "category", "label", "code", "reference", "source",
+}
+
+MAX_LEN = 40
+
+
+def vocabulary_shape(s, detectors=None):
+    """True when a literal is shaped like schema rather than like a record.
+
+    Deliberately strict. 'case_id', 'amount_eur' and 'amountEur' pass on
+    shape; 'amount' and 'region' pass because they are in SAFE_WORDS;
+    'Ingrid', 'MargotLambrechts', 'Margot Lambrechts', 'Date of birth' and
+    'ingrid@x.be' all fail. A header that fails is not refused -- it is
+    pseudonymised as a HEADER, so the model still sees the column structure,
+    and the operator can promote it through the registry after review.
+    """
+    s = (s or "").strip()
+    if not s or len(s) > MAX_LEN:
+        return False
+    if any(c.isspace() for c in s):
+        return False
+    if s.lower() in SAFE_WORDS:
+        return True
+    if detectors and detectors(s):          # anything a detector matches is data
+        return False
+    return bool(SEPARATED.match(s) or LOWER_CAMEL.match(s))
+
+
+class Registry:
+    """The operator's reviewed vocabulary, plus a queue of candidates."""
+
+    def __init__(self, approved_path, pending_path):
+        self.approved_path = approved_path
+        self.pending_path = pending_path
+        self.approved = set(self._load(approved_path))
+        self.pending = set(self._load(pending_path))
+
+    @staticmethod
+    def _load(path):
+        try:
+            return json.load(open(path))
+        except Exception:
+            return []
+
+    def _save(self, path, values):
+        tmp = path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(sorted(values), f, indent=1)
+        os.replace(tmp, path)
+
+    def allows(self, s):
+        return (s or "").strip() in self.approved
+
+    def consider(self, s, detectors=None):
+        """Decide a candidate literal from the page. Returns True if it may
+        cross verbatim; otherwise queues it for review and returns False."""
+        s = (s or "").strip()
+        if not s:
+            return False
+        if s in self.approved:
+            return True
+        if vocabulary_shape(s, detectors):
+            self.approved.add(s)            # shape-verified, not page-trusted
+            self._save(self.approved_path, self.approved)
+            return True
+        if s not in self.pending:
+            self.pending.add(s)
+            self._save(self.pending_path, self.pending)
+        return False
