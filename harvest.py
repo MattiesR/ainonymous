@@ -89,7 +89,12 @@ class Harvester:
 
     # --------------------------------------------------------------- the run
     def login(self):
-        creds = json.load(open(os.path.join(HERE, "secrets.json")))
+        raw = json.load(open(os.path.join(HERE, "secrets.json")))
+        # secrets.json carries either a bare string or the bound form
+        # {"value": ..., "fields": [...], "origins": [...]} that the gateway
+        # uses to pin a credential to the places it may be typed.
+        creds = {k: (v.get("value", "") if isinstance(v, dict) else v)
+                 for k, v in raw.items()}
         self.go("/login")
         self.br.fill(self.ref("#u"), creds["APP_USER"])
         self.br.fill(self.ref("#p"), creds["APP_PASS"])
