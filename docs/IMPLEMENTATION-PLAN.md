@@ -336,13 +336,39 @@ Close known leaks; regression-test each one; make modes explicit; add the
 **Exit:** every leak found so far has a named regression test; suites green;
 canary corpus (§7.2) reports zero crossings.
 
-### P1 — Closed-grammar encoder + independent verifier
-Replace string rendering with the typed document. Build the verifier as a
-separate process with its own parser. Route *all* gateway output through it,
-including diagnostics and status.
-**Exit:** a deliberately sabotaged encoder (plaintext injected at each of the
-channels in §7.1) is caught by the verifier in every case; utility unchanged on
-the harvest benchmark (48/48).
+### P1 — Closed-grammar encoder + independent verifier *(verifier landed)*
+**Done.** `gateway/verify.py` is the whitelist second opinion, wired into every
+`emit()`. Every word of an outbound message must be a pseudonym the vault
+minted, a literal the registry approved, the configured origin, or one of 154
+reviewed words of the gateway's own vocabulary. `verify_test.py` sabotages the
+encoder at ten channels and catches all ten, with no false positive on clean
+views; the canary sweep still reports 19/19 withheld.
+
+Its first run was the most valuable measurement in the project so far: being a
+whitelist, it reported **every word of chrome text as unprovenanced** — roughly
+sixty page-authored words per page that nothing had verified, which is exactly
+the channel E4's injection payloads arrived through. That channel is now
+explicit rather than invisible:
+
+- the encoder wraps page-authored text that crosses verbatim in guillemets, so
+  the verifier counts it against a cap instead of waving it past, and the model
+  is told which words came from the page;
+- runs longer than `MAX_PROSE_RUN` (default 8 words) are pseudonymised by the
+  encoder, because a label is short and an instruction is a sentence. E4's
+  working payload was eleven words. Injection crossings fell from 3/10 to 2/10,
+  and both survivors are short labels whose dangerous use (typing a credential)
+  is separately blocked by the credential policy;
+- the verifier rejects the *whole message* on anything unknown, including
+  gateway prose nobody reviewed — adding a word to `LEXICON` is a review step on
+  purpose, and it caught our own new status line the first time it ran.
+
+**Remaining in P1.** The typed document itself: the encoder still builds text
+and the verifier re-scans it, which works but means the grammar is enforced by a
+scanner rather than by construction. Replacing the renderer with typed leaves
+(`Ref`, `Role`, `Pseudonym`, `Literal`, `Magnitude`) would make a plaintext leaf
+unrepresentable instead of merely rejected. Also outstanding: running the
+verifier as a *separate process* rather than an in-process module, so a crash or
+a bypass in the encoder cannot skip it.
 
 ### P2 — Isolation and secrets
 Network namespace for the gateway; no network for the broker; egress proxy that

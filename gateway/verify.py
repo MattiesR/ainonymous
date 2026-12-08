@@ -1,0 +1,140 @@
+"""
+Independent verifier -- the second opinion on every outbound message.
+
+The scrubber decides what is sensitive. This decides what is *sayable*, and it
+does so without consulting the scrubber's reasoning: it re-scans the finished
+text and rejects it unless every word is one of
+
+  * a pseudonym the vault minted,          [PERSON_004]  [SECRET_APP_PASS]
+  * a magnitude bucket or digit hint,       [MAG_1e4]     ~4d
+  * an element reference,                   [e17]
+  * a literal the registry approved,        case_id
+  * the configured target origin,           http://127.0.0.1:8711
+  * a word from LEXICON below -- the fixed vocabulary the gateway is allowed
+    to use when speaking about itself.
+
+Anything else is unknown provenance and the message is refused.
+
+Two properties make this worth having. It is a whitelist, so a leak has to be
+*representable* before it can happen, rather than merely undetected; and it is
+a separate implementation from the encoder, which matters because every leak
+found in this project so far was our own bug, three of them introduced while
+fixing the previous two. If the encoder starts emitting prose nobody reviewed,
+this refuses it until a human adds the word.
+"""
+import re
+
+# The gateway's own voice. Every word the gateway may say about itself, its
+# state, or the shape of a page. Adding to this list is a review step on
+# purpose: it is the only way new text can reach the model.
+LEXICON = {
+    # frames and labels
+    "url:", "title:", "cols:", "options=", "name=", "id=", "type=", "value=",
+    "label=", "href=", "page", "of", "more", "rows", "(hidden)", "...",
+    # the same keys again without their separator, since words are split on '='
+    "name", "id", "type", "value", "label", "options", "href", "cols", "url",
+    "title",
+    # roles
+    "a", "link", "button", "input", "select", "textarea", "label", "table",
+    "form", "h1", "h2", "h3", "h4", "p", "li", "ul", "ol", "div", "span",
+    "td", "th", "img", "option", "text", "checkbox", "password", "submit",
+    "select-one", "radio", "email", "number", "search", "tel", "url", "date",
+    # command acknowledgements
+    "clicked", "filled", "with", "refused:", "opened", "saved", "locally:",
+    "size:", "columns", "data", "rows:", "bytes",
+    "(file", "contents", "were", "not", "read", "into", "this", "transcript)",
+    # status
+    "vault", "entries:", "local-LLM", "classifications:", "cached,", "session",
+    "in", "passes", "verdicts", "that", "could", "be", "matched", "back",
+    "(forced", "to", "DATA):", "egress", "blocks:", "local", "files",
+    "(contents", "never", "leave", "machine):", "out/", "no", "downloadable",
+    "at", "unknown", "command:", "navigation", "is", "pinned", "the",
+    "configured", "target", "origin", "download", "failed:",
+    "cached", "verifier", "rejections:", "prose", "words", "last", "view:",
+    "contents", "shape", "columns:", "entries", "available",
+    # refusal vocabulary
+    "!!", "EGRESS", "BLOCKED", "--", "gateway", "refused", "emit", "view.",
+    "plaintext", "present", "for", "unredacted", "chars)", "(", ")",
+    "permitted", "on", "origin", "may", "only", "typed", "nominated",
+    "field(s);", "it", "element",
+}
+
+TOKEN = re.compile(r"^\[(?:SECRET_[A-Z0-9_]+|[A-Z][A-Z0-9_]{1,24}_\d{3,})\]$")
+MAG = re.compile(r"^\[MAG_1e\d+\]$")
+REF = re.compile(r"^\[?e\d+\]?$")   # bracketed in views, bare in command acks
+HINT = re.compile(r"^~\d+d$")
+# words are split on whitespace and on the separators the encoder uses as
+# structure. Bracketed tokens are kept whole.
+SPLIT = re.compile(r"[\s|,/?&=>'\"]+|->")
+
+# Page-authored text that crossed verbatim is wrapped in guillemets by the
+# encoder. The verifier does not have to guess provenance: anything inside the
+# marks is page prose, to be counted and capped; anything outside must be
+# a pseudonym, a verified literal, or the gateway's own vocabulary.
+PROSE = re.compile(r"\u00ab(.*?)\u00bb", re.S)
+
+
+def words(text):
+    """Every word in the message, with its line number, structure removed."""
+    out = []
+    for i, line in enumerate(text.splitlines()):
+        for raw in SPLIT.split(line):
+            raw = raw.strip()
+            if raw:
+                out.append((i, raw))
+    return out
+
+
+def verify(text, vault_tokens, approved, origin, extra_ok=(),
+           max_prose_words=0, max_prose_run=0):
+    """Check an outbound message.
+
+    Returns (problems, prose) where `problems` are words of unknown
+    provenance -- a hard refusal -- and `prose` is the page-authored text that
+    crossed verbatim inside guillemets, which is an accounted-for disclosure
+    rather than an unknown one. Caps of 0 mean unlimited.
+    """
+    prose = [m.group(1).strip() for m in PROSE.finditer(text)]
+    if max_prose_run:
+        for run in prose:
+            n = len(run.split())
+            if n > max_prose_run:
+                problems_run = (0, f"prose run of {n} words exceeds "
+                                   f"max_prose_run={max_prose_run}")
+                return [problems_run], prose
+    if max_prose_words:
+        total = sum(len(r.split()) for r in prose)
+        if total > max_prose_words:
+            return [(0, f"{total} prose words exceeds "
+                        f"max_prose_words={max_prose_words}")], prose
+    text = PROSE.sub(" ", text)          # accounted for; not re-checked below
+    return _unknown(text, vault_tokens, approved, origin, extra_ok), prose
+
+
+def _unknown(text, vault_tokens, approved, origin, extra_ok=()):
+    ok_literals = set(approved) | set(extra_ok)
+    scheme_host = {origin, origin.rstrip("/"), origin.split("://")[-1],
+                   origin.split("://")[0] + ":"}
+    problems = []
+    for line, w in words(text):
+        if w in LEXICON or w.lower() in LEXICON:
+            continue
+        if REF.match(w) or MAG.match(w) or HINT.match(w):
+            continue
+        if TOKEN.match(w):
+            if w in vault_tokens:
+                continue
+            problems.append((line, f"{w} (pseudonym not in the vault)"))
+            continue
+        if w in scheme_host or w in ok_literals:
+            continue
+        # a URL built from an approved origin plus pseudonymised parts
+        if w.startswith(origin):
+            tail = w[len(origin):]
+            if all(not p or TOKEN.match(p) or MAG.match(p) or p in ok_literals
+                   or p in LEXICON for p in tail.split("/")):
+                continue
+        if w.endswith(":") and w[:-1] in ok_literals:
+            continue
+        problems.append((line, w))
+    return problems
