@@ -59,6 +59,12 @@ lists, internal hostnames), and the vault that maps pseudonyms to values.
 - Application structure: paths, element roles, field names, form shapes.
 - Vocabulary on the reviewed registry.
 - Magnitudes at the configured bucket granularity.
+- Integers up to `MAX_ORDINAL` (default 99), because navigation needs page
+  numbers and step counters. These had been crossing *by accident* — the
+  detector layer only matches three digits or more — until the verifier
+  refused them; they are a bounded leaf of the grammar now, so the disclosure
+  is a decision with a knob. A deployment where a small count could identify
+  sets `MAX_ORDINAL=0` and reads `[MAG_1e0]` instead.
 - *In relaxed mode only:* equality relations between pseudonyms — that two cells
   hold the same value. This is a real side channel (see §6.11) and strict mode
   must be able to remove it.
@@ -297,6 +303,8 @@ The outbound message is a typed document, not text. Every leaf is one of:
 | `Pseudonym` | `[PERSON_004]` | vault, HMAC-derived |
 | `Literal` | `case_id` | registry or shape-verified |
 | `Magnitude` | `[MAG_1e4]` | bucketed number |
+| `Ordinal` | `3` | integer ≤ `MAX_ORDINAL`, structure only |
+| `Prose` | `«Sign in»` | page-authored, marked, capped at `MAX_PROSE_RUN` |
 | `Shape` | `cols=8 rows~1e2` | derived counts |
 
 There is no `FreeText` leaf. A string that cannot be rendered as one of the

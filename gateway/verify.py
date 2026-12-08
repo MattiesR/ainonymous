@@ -22,7 +22,7 @@ found in this project so far was our own bug, three of them introduced while
 fixing the previous two. If the encoder starts emitting prose nobody reviewed,
 this refuses it until a human adds the word.
 """
-import re
+import os, re
 
 # The gateway's own voice. Every word the gateway may say about itself, its
 # state, or the shape of a page. Adding to this list is a review step on
@@ -65,6 +65,16 @@ TOKEN = re.compile(r"^\[(?:SECRET_[A-Z0-9_]+|[A-Z][A-Z0-9_]{1,24}_\d{3,})\]$")
 MAG = re.compile(r"^\[MAG_1e\d+\]$")
 REF = re.compile(r"^\[?e\d+\]?$")   # bracketed in views, bare in command acks
 HINT = re.compile(r"^~\d+d$")
+
+# Small integers are structure in practice: page numbers, "1 of 3", a step
+# counter. Navigation depends on them, and the detector layer only catches
+# three digits or more, so they had been crossing by accident rather than by
+# decision. They are a leaf of the grammar now, with a bound, so the
+# disclosure is explicit and tunable: anything larger must be a magnitude
+# bucket. On a small population a count can still identify -- a deployment
+# that cares sets MAX_ORDINAL=0 and reads [MAG_1e0] instead.
+MAX_ORDINAL = int(os.environ.get("MAX_ORDINAL", "99"))
+ORDINAL = re.compile(r"^\d{1,9}$")
 # words are split on whitespace and on the separators the encoder uses as
 # structure. Bracketed tokens are kept whole.
 SPLIT = re.compile(r"[\s|,/?&=>'\"]+|->")
@@ -132,6 +142,8 @@ def _unknown(text, vault_tokens, approved, origin, extra_ok=()):
         if w in LEXICON or w.lower() in LEXICON:
             continue
         if REF.match(w) or MAG.match(w) or HINT.match(w):
+            continue
+        if ORDINAL.match(w) and MAX_ORDINAL and int(w) <= MAX_ORDINAL:
             continue
         w = _strip(w)                 # [NUMBER_001]~4d, [PERSON_010].csv
         if w in LEXICON or REF.match(w) or MAG.match(w) or HINT.match(w):
