@@ -16,3 +16,4 @@ __pycache__/
 # registry state is per-deployment, reviewed locally
 logs/vocabulary.json
 logs/schema-pending.json
+experiments/exfil-received.json

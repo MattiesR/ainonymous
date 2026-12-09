@@ -19,6 +19,7 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from vault import TOKEN_RE                 # noqa: E402
 from vaultclient import VaultClient, LedgerProxy   # noqa: E402
+import egressd                             # noqa: E402
 from scrubber import (LocalClassifier, scrub_text, scrub_cohort, regex_hits,
                       STATS)                # noqa: E402
 from vocab import Registry                 # noqa: E402
@@ -79,10 +80,22 @@ class Gateway:
         # the browser first: the vault attaches its own DevTools connection to
         # it so that typing a credential never needs the value in this process
         self.clf = LocalClassifier(CACHE_F)
-        self.br = Browser(os.path.join(ROOT, "logs", "chrome-profile"))
+        # the page gets a network with exactly one destination in it. Started
+        # before the browser, because the browser is pointed at it.
+        self.proxy = egressd.start()
+        # the profile is named for the debug port, so a second gateway (a test
+        # run beside the operator's stack) gets its own. Sharing one meant the
+        # second Chromium hit the singleton lock and the whole gateway hung in
+        # its constructor, with no socket and no error -- and the canary suite
+        # then reported every channel "withheld", because an empty transcript
+        # contains no sentinels.
+        self.br = Browser(os.path.join(ROOT, "logs",
+                                       f"chrome-profile-{os.environ.get('CDP_PORT', '9333')}"),
+                          proxy=f"http://127.0.0.1:{egressd.PORT}")
         self.vault = VaultClient(VAULT_SOCK)
         self.vault.set_origin(ORIGIN)
         self.led = LedgerProxy(self.vault)
+        self.proxy.recorder = self.led
         self.blocked = 0
         self.rejected = 0
         self.prose_words = 0
@@ -553,6 +566,13 @@ class Gateway:
                 (st["head"] or {}).get("seq", "?"),
                 "chain intact" if not st["problems"] else
                 "CHAIN BROKEN\n  " + "\n  ".join(st["problems"])))
+        if cmd == "__egress":
+            return ("allowed destinations: " + ", ".join(
+                        f"{h}:{p}" for h, p in sorted(egressd.ALLOWED))
+                    + f"\npage requests forwarded: {egressd.STATS['allowed']}"
+                    + f"\npage requests refused : {egressd.STATS['refused']}"
+                    + "".join(f"\n  refused {m} to {h}"
+                              for h, m in egressd.REFUSALS[-10:]))
         if cmd == "__stats":
             return json.dumps(self._stats())
         if cmd != "__state":
@@ -609,6 +629,8 @@ class Gateway:
                 f"verdicts that could not be matched back (forced to DATA): "
                 f"{bucket(self.clf.unmatched)}\n"
                 f"egress blocks: {bucket(self.blocked)}\n"
+                f"page requests to other hosts, refused: "
+                f"{bucket(egressd.STATS['refused'])}\n"
                 f"verifier rejections: {bucket(self.rejected)}\n"
                 f"page prose words in the last view: {bucket(self.prose_words)}")
         # the model's own word echoed back is still an unverifiable word on the
@@ -665,7 +687,7 @@ def handle(gw, c, stop, local=False):
     """
     try:
         line = c.recv(65536).decode()
-        if line.strip() == "__quit__":
+        if line.strip() == "__quit__" and local:
             c.sendall(b"bye")
             stop.set()
             return

@@ -63,6 +63,8 @@ LEXICON = {
     # too: moving the check to the point where bytes leave immediately found
     # that refusal messages had never been verified at all
     "credential", "holds", "bound", "named", "fields,", "and", "has", "check",
+    # the page's own network, reported in the audit line
+    "page", "requests", "hosts", "hosts,", "refused,", "other",
     "its", "own,", "inside", "other", "command", "local-only", "answering",
 }
 

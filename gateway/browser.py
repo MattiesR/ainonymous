@@ -63,6 +63,28 @@ def _page_ws(port, tries=100):
     return None
 
 
+def close_stale(port=None):
+    """Ask whatever is on this debug port to exit, over CDP.
+
+    A snap-confined Chromium cannot be signalled, not even by its owner, so a
+    process that was terminated without cleanup leaves a browser holding the
+    port forever. `Browser.close` over the protocol is the only way to reach
+    it. Returns True if something was there.
+    """
+    port = int(port or PORT)
+    try:
+        v = json.load(urllib.request.urlopen(
+            f"http://127.0.0.1:{port}/json/version", timeout=2))
+        w = websocket.create_connection(v["webSocketDebuggerUrl"], timeout=5)
+        w.send(json.dumps({"id": 1, "method": "Browser.close"}))
+        try: w.close()
+        except Exception: pass
+        time.sleep(1.5)
+        return True
+    except Exception:
+        return False
+
+
 class Browser:
     @classmethod
     def attach(cls, port=None):
@@ -83,13 +105,46 @@ class Browser:
         self.cmd("Runtime.enable")
         return self
 
-    def __init__(self, user_dir):
+    def __init__(self, user_dir, proxy=None, port=None):
+        # Refuse to start if something already answers on this debug port.
+        #
+        # Chromium cannot open a port that is taken, so it starts without a
+        # debug endpoint -- and the attach loop below then connects happily to
+        # whatever browser WAS there. A leftover instance (and on a snap
+        # install leftovers cannot be killed) therefore silently serves the
+        # next caller, with the previous launch's flags. That is how the
+        # exfiltration test came back saying the proxy carried nothing: it was
+        # driving the unproxied browser from the control run.
+        port = int(port or PORT)
+        if _page_ws(port, tries=1):
+            raise RuntimeError(
+                f"a browser is already listening on CDP port {port}; refusing to "
+                f"attach to it by accident -- stop it, or pass a different port")
+        self.port = port
+        args = [CHROME, "--headless=new", f"--remote-debugging-port={port}",
+                f"--user-data-dir={user_dir}", "--no-first-run",
+                "--no-default-browser-check", "--disable-gpu"]
+        # The browser is a party to this too. Driving it through the allowlist
+        # proxy showed Chromium reaching out to content-autofill.googleapis.com
+        # and passwordsleakcheck-pa.googleapis.com -- on a page we had just
+        # typed real credentials into. The proxy refuses those, but a control
+        # should not rely on a single layer: turn the features off as well.
+        args += ["--disable-sync", "--disable-background-networking",
+                 "--disable-component-update", "--no-service-autorun",
+                 "--safebrowsing-disable-auto-update", "--disable-breakpad",
+                 "--disable-domain-reliability", "--no-pings",
+                 "--disable-features=AutofillServerCommunication,"
+                 "PasswordLeakDetection,OptimizationHints,Translate,"
+                 "InterestFeedContentSuggestions,CalculateNativeWinOcclusion"]
+        if proxy:
+            # Without the bypass list Chromium talks to loopback hosts
+            # directly, and in this deployment the target IS a loopback host --
+            # the proxy would have looked enabled while carrying nothing.
+            args += [f"--proxy-server={proxy}", "--proxy-bypass-list=<-loopback>"]
         self.proc = subprocess.Popen(
-            [CHROME, "--headless=new", f"--remote-debugging-port={PORT}",
-             f"--user-data-dir={user_dir}", "--no-first-run", "--no-default-browser-check",
-             "--disable-gpu", "about:blank"],
+            args + ["about:blank"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        ws_url = _page_ws(PORT)
+        ws_url = _page_ws(port)
         if not ws_url: raise RuntimeError("could not reach Chromium over CDP")
         self.ws = websocket.create_connection(ws_url, timeout=30)
         self.id = 0

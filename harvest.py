@@ -17,7 +17,9 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "gateway"))
 # its own debugging port: the gateway's browser already holds the default one
 os.environ.setdefault("CDP_PORT", "9444")
+os.environ.setdefault("EGRESS_PORT", "8724")
 from browser import Browser                       # noqa: E402
+import egressd                                    # noqa: E402
 
 ORIGIN = os.environ.get("TARGET_ORIGIN", "http://127.0.0.1:8711")
 OUT = os.path.join(HERE, "out", "harvest")
@@ -27,7 +29,13 @@ CSV_RE = re.compile(r"/dl/([0-9a-f]+)\.csv")
 class Harvester:
     def __init__(self):
         os.makedirs(OUT, exist_ok=True)
-        self.br = Browser(self.profile_dir())
+        # This script is model-authored automation driving the real site with
+        # the real data in front of it (threat A3). It gets the same network as
+        # the gateway's browser: one allowed destination, everything else
+        # refused and counted.
+        self.proxy = egressd.start()
+        self.br = Browser(self.profile_dir(),
+                          proxy=f"http://127.0.0.1:{egressd.PORT}")
         self.seen = set()          # paths already visited
         self.got = {}              # csv token -> filename
         self.no_export = []        # report paths that genuinely offer none
@@ -230,6 +238,9 @@ class Harvester:
         print("gates cleared:", ", ".join(f"{k}={v}" for k, v in
                                           sorted(self.pattern_counts.items())) or "none")
         print(f"reports with no export at all: {len(self.no_export)}")
+        print(f"page requests to other hosts, refused: {egressd.STATS['refused']}"
+              + (" " + ", ".join(sorted({h for h, _ in egressd.REFUSALS}))
+                 if egressd.REFUSALS else ""))
         json.dump({"files": self.got, "no_export": self.no_export,
                    "patterns": self.pattern_counts, "pages": sorted(self.seen)},
                   open(os.path.join(HERE, "logs", "harvest-report.json"), "w"), indent=1)

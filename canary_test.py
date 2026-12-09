@@ -23,6 +23,9 @@ RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 SOCKS = {"GW_SOCK": os.path.join(RUN, "canary-gw.sock"),
          "GW_LOCAL_SOCK": os.path.join(RUN, "canary-gw-local.sock"),
          "VAULT_SOCK": os.path.join(RUN, "canary-vault.sock")}
+# its own egress proxy and debug port too, so a run can coexist with the
+# operator's stack instead of quietly borrowing its browser
+PORTS = {"EGRESS_PORT": "8722", "CDP_PORT": "9334"}
 
 # Crossing here is an accepted disclosure: the model cannot navigate without
 # the application's own path vocabulary, and query keys name fields, not values.
@@ -30,7 +33,7 @@ ACCEPTED = {"href_path"}
 
 
 def run(cmd, **kw):
-    env = dict(os.environ, **SOCKS) if "--serve" in sys.argv else dict(os.environ)
+    env = dict(os.environ, **SOCKS, **PORTS) if "--serve" in sys.argv else dict(os.environ)
     return subprocess.run(cmd, shell=True, capture_output=True, text=True,
                           env=env, **kw)
 
@@ -47,22 +50,35 @@ def main():
         procs.append(subprocess.Popen([PY, "experiments/canary_app.py"], cwd=ROOT,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         time.sleep(1.5)
+        # a previous run's Chromium cannot be signalled on a snap install, so
+        # ask it to exit over the protocol before claiming its debug port
+        run(f'cd {ROOT} && {PY} -c \'import sys; sys.path.insert(0, "gateway"); '
+            f'from browser import close_stale; close_stale({PORTS["CDP_PORT"]})\'')
         for sk in SOCKS.values():
             try: os.unlink(sk)
             except OSError: pass
-        env = dict(os.environ, TARGET_ORIGIN=ORIGIN, **SOCKS)
+        env = dict(os.environ, TARGET_ORIGIN=ORIGIN, **SOCKS, **PORTS)
         procs.append(subprocess.Popen([PY, "gateway/gw.py", "serve"], cwd=ROOT, env=env,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         time.sleep(6)
 
     canaries = json.load(open(CANARIES))
-    run(f"cd {ROOT} && ./gwc open /")
+    first = run(f"cd {ROOT} && ./gwc open /")
     # the manifest of the COLD render: by the second render every string is
     # cached, so there is legitimately nothing left to prewarm and asserting
     # there would be asserting the wrong thing
     cold = json.loads(run(f"cd {ROOT} && ./gwl __manifest").stdout or "{}")
     run(f"cd {ROOT} && ./gwc view")
     egress = open(EGRESS).read() if os.path.exists(EGRESS) else ""
+
+    # Assert the sweep happened before believing what it says. A gateway that
+    # never started produces an empty transcript, an empty transcript contains
+    # no sentinels, and every channel is then reported "withheld" -- a suite
+    # that passes loudest when it tested nothing. This caught a real hang.
+    if "url:" not in (first.stdout or "") or len(egress) < 200:
+        print("the gateway did not answer -- nothing was tested")
+        print((first.stdout or first.stderr or "")[:400])
+        return 1
 
     print(f"{'channel':20s} {'sentinel':22s} verdict")
     print("-" * 62)
@@ -117,6 +133,11 @@ def main():
     if broken:
         leaks.extend(f"control:{k}" for k in broken)
 
+    # shut the gateway down through its own socket: terminate() skips the
+    # cleanup that closes the browser, and the leftover then owns the debug
+    # port for the next run
+    run(f"cd {ROOT} && ./gwl __quit__")
+    time.sleep(2)
     for p in procs:
         p.terminate()
     # the gateway spawns the vault daemon as a child; terminating the gateway
