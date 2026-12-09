@@ -242,7 +242,7 @@ def main():
                   os.path.join(ROOT, "gwc"), *rest).returncode
     if cmd == "test":
         suites = ["guard", "cohort", "vocab", "verify", "ledger", "verifyd",
-                  "doc", "registry", "packs", "strict", "ops"]
+                  "doc", "registry", "packs", "strict", "ops", "fuzz"]
         bad = []
         for t in suites:
             r = sh(PY_, os.path.join(ROOT, f"{t}_test.py"),
@@ -253,8 +253,9 @@ def main():
                 bad.append(t)
         print(f"\n  {len(suites) - len(bad)}/{len(suites)} suites pass"
               + (f"; failed: {', '.join(bad)}" if bad else ""))
-        print("  (canary_test, egress_test, netns_test and quality_test need "
-              "a running stack\n   or start their own -- see docs/RUNBOOK.md)")
+        print("  (canary_test, inject_test, egress_test, netns_test and "
+              "quality_test need a\n   running stack or start their own -- see "
+              "docs/RUNBOOK.md)")
         return 1 if bad else 0
     print(f"unknown command: {cmd}\n")
     print(__doc__)

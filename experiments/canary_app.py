@@ -44,6 +44,15 @@ CANARIES = {
     # unverified until the guard refused a summary whose headers happened to
     # be pseudonyms elsewhere on the site.
     "csv_header":       "Emrys Vallancourt",
+    # NOT here: sentinels for a page that writes the gateway's own syntax --
+    # a token shape, or a prose marker. I added two and then measured them:
+    # both read "withheld" with the sanitiser removed, because the local model
+    # judged the sentinel to be data and pseudonymised it before it could
+    # forge anything. Whether the forgery happens at all depends on the
+    # classifier's verdict, which makes a canary for it exactly the flaky
+    # integration assertion 7.3 already warns against -- the second time that
+    # trap has caught me. Forgery is fuzz_test.py's job, where the
+    # classifier's verdict is a parameter and the worst case can be chosen.
     "download_name":    "Olwen Trescothick",
     "button_text":      "Garrick Hollowmere",
     "heading":          "Alaric Penhallow",

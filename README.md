@@ -434,6 +434,8 @@ These are the things that would need work before this guards real data.
 | `quality_test.py` | both error directions on a labelled corpus, per stage and path |
 | `netns_test.py` | the namespace has no network, and the proxy is the only way out |
 | `ops_test.py` | config precedence, rotation across files, audited re-identification |
+| `fuzz_test.py` | generated pages against the one invariant, with the classifier wrong |
+| `inject_test.py` | ten injection payloads; how many reach the model, and how |
 | `strict_test.py` | strict mode kills cross-page linkage, and relaxed mode does not |
 | `compare.py` | builds `report.html`: real value / verdict / what the model saw |
 | `logs/decisions.jsonl` | every classifier verdict with plaintext; local only |

@@ -551,6 +551,8 @@ class Gateway:
         try:
             if not raw:
                 STATS.clear()
+                # before anything reads it: the page may not spell a leaf
+                snap = self.sanitise(snap)
                 # one snapshot, one set of pseudonyms (strict mode)
                 self.vault.new_epoch()
                 self.note_schema(snap)
@@ -564,6 +566,50 @@ class Gateway:
                 counts = self.vault.registry_counts()
                 self.manifest["registry_approved"] = counts["approved"]
                 self.manifest["registry_pending"] = counts["pending"]
+
+    # The characters the grammar uses to mark its own leaves. A page that
+    # writes them is trying to forge the gateway's voice, and the fuzzer found
+    # both attacks: `/[PERSON_001]` in a link becomes a pseudonym leaf that the
+    # verifier accepts (and `open` would then rehydrate to the real value --
+    # a page naming a token can make the gateway navigate to held data), and a
+    # bare guillemet closes a prose marker early, so the verifier's
+    # non-greedy «...» pairs with the wrong one and page text after it reads
+    # as the gateway's own words.
+    RESERVED = {"[": "(", "]": ")", "\u00ab": '"', "\u00bb": '"'}
+
+    def sanitise(self, snap):
+        """A copy of the snapshot in which no page string can spell a leaf.
+
+        This is deliberately crude and lossy: four characters are rewritten in
+        every string the page supplied, before anything looks at them. The
+        alternative -- checking afterwards whether a leaf was forged -- is the
+        shape of mistake §3.20 is about. A page that legitimately displays
+        square brackets loses them, and that is the trade.
+        """
+        n = 0
+
+        def fix(x):
+            nonlocal n
+            if not isinstance(x, str) or not x:
+                return x
+            out = x
+            for a, b in self.RESERVED.items():
+                out = out.replace(a, b)
+            if out != x:
+                n += 1
+            return out
+
+        def walk(v):
+            if isinstance(v, dict):
+                return {k: walk(x) for k, x in v.items()}
+            if isinstance(v, list):
+                return [walk(x) for x in v]
+            return fix(v)
+
+        out = walk(snap)
+        if n:
+            STATS["sanitised_strings"] += n
+        return out
 
     def prewarm(self, snap):
         """Collect every string on the page and judge them in batches before
