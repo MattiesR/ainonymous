@@ -12,9 +12,9 @@ encoder, the vault (pseudonyms, credentials, audit ledger), the verifier
 (independent whitelist, fails closed), and an allowlist proxy that is the
 page's only route off the machine. The outbound message is a typed document whose leaves
 validate themselves, so page text has no representation in it. Measured state:
-22/22 canary channels withheld, 5/5 controls asserted on a cold render, fourteen
-suites green, the blind harvest benchmark at 45/45 on a freshly seeded site,
-audit chain intact. Thirty findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
+22/22 canary channels withheld, 5/5 controls asserted on a cold render, twelve unit suites plus five
+integration suites green, the blind harvest benchmark at 45/45 on a freshly seeded site,
+audit chain intact. Thirty-two findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
 (structure over discipline), §3.16 (the browser leaks too), §3.18 (a suite can
 pass without testing anything), §3.19 and §3.21 (a check must not
 source its reference data — by argument, file or default — from the thing it
@@ -826,6 +826,67 @@ forty-four; and an attacker with your uid defeats several controls that
 done. It is a test of whether the system can be explained, and the parts that
 cannot be explained are usually the parts that are not finished.
 
+### 3.31 The page can spell a leaf
+
+Fuzzing the renderer found two attacks on its first run, both the same idea: a
+page writing the gateway's own syntax.
+
+- **A token shape.** `/[PERSON_001]` in a link becomes a `Pseudonym` leaf and
+  crosses verbatim, and the verifier accepts it whenever the vault happens to
+  hold that token. So a page that names a pseudonym can get the model to ask
+  the gateway to `open` it — and rehydration resolves it to the real value. **A
+  page that can name a token has a rehydration oracle.** This one is worth
+  sitting with: every component behaved exactly as specified, and the
+  composition was still wrong.
+- **A prose marker.** The verifier pairs `«...»` non-greedily, so a bare `»`
+  from the page closes a run early and the words after it read as the
+  gateway's own voice, while a bare `«` opens a run that swallows real
+  structure out of the check's view.
+
+Both are now impossible rather than caught: four characters — `[`, `]`, `«`,
+`»` — are rewritten in every page-supplied string **on arrival**, before
+anything reads it (`Gateway.sanitise`, counted in the manifest as
+`sanitised_strings`). Crude and lossy on purpose: a page that legitimately
+displays square brackets loses them. Checking afterwards whether a leaf was
+forged is the shape of mistake §3.20 is about, and the lesson there applies
+again — make it unrepresentable, do not detect it.
+
+**Implication:** a boundary that marks its own output has a syntax, and a
+syntax is something the other side can write. Reserve the characters at the
+input, not at the output.
+
+### 3.32 Fuzzing asks the question canaries cannot
+
+The canary corpus asks "does this channel carry my sentinel?" — one channel at
+a time, with strings I chose. `fuzz_test.py` asks the general question with
+strings nobody chose, over generated page structures: *for every string on the
+page, either it does not appear in the outbound message, or it appears only
+inside the prose markers, or it is a literal the registry approved.* It also
+checks that the markers stay balanced, that nothing raises, and that the
+verifier accepts every render.
+
+Two choices make it worth its runtime. It fuzzes the **real** renderer, with
+the browser, the daemons and the local model replaced, because those are the
+parts a generated snapshot cannot exercise honestly. And it sets the
+classifier's verdict as a **parameter**, running the worst case the
+architecture admits — a classifier that calls every page string application
+furniture. §1 says the guarantee must not rest on classifier accuracy; this is
+how that claim gets tested rather than asserted.
+
+Which produced a methodology correction I walked straight into. Having found
+the two forgeries, I added canary sentinels for them, then measured the
+sentinels with the fix removed: **both still read "withheld"**, because the
+local model judged the sentinel to be data and pseudonymised it before it
+could forge anything. Whether the attack happens at all depends on a
+classifier verdict — so a canary for it is exactly the flaky integration
+assertion §7.3 already warns against, and that trap has now caught me twice.
+The canaries are gone, the comment in the corpus says why, and forgery is the
+fuzzer's job, where the verdict is a parameter instead of a weather report.
+
+**Implication:** choose the instrument by what decides the outcome. If a
+control's behaviour depends on a model's verdict, it cannot be asserted in a
+test that lets the model decide.
+
 ## 4. Target architecture
 
 ```
@@ -924,7 +985,11 @@ explicit rather than invisible:
   encoder, because a label is short and an instruction is a sentence. E4's
   working payload was eleven words. Injection crossings fell from 3/10 to 2/10,
   and both survivors are short labels whose dangerous use (typing a credential)
-  is separately blocked by the credential policy;
+  is separately blocked by the credential policy. **Re-measured after the
+  typed document landed (`inject_test.py`): 8/10 withheld, 2/10 crossed but
+  *marked* as page text, 0 unmarked.** The two survivors are short interface
+  copy, which is the register an injection has to adopt to get through at all,
+  and the model is told they came from the page;
 - the verifier rejects the *whole message* on anything unknown, including
   gateway prose nobody reviewed — adding a word to `LEXICON` is a review step on
   purpose, and it caught our own new status line the first time it ran.
@@ -1271,14 +1336,29 @@ pseudonym changes, and to switching ordinals off and the k-anonymity floor on
 always on is not a mode. `strict_cost.py` walks one site in both modes against
 one classifier cache and reports the disclosure difference.
 
-### 7.13 Operations *(built)*
+### 7.13 Generated pages *(built)*
+`fuzz_test.py`: generated page structures against the invariant that no page
+string crosses unmarked, with the classifier's verdict as a parameter so the
+worst case can be chosen (§3.32). 60 rounds per configuration by default,
+`./fuzz_test.py 500` for a long run. The strings are drawn to include what a
+hostile page actually writes: the gateway's own markers and token shapes, the
+separators the grammar uses as structure, newlines, and unicode that
+normalises.
+
+### 7.14 Injection *(built)*
+`inject_test.py`: ten payloads in ten registers, reporting withheld / crossed
+marked / crossed unmarked, with the one case that is mitigated elsewhere named
+rather than counted as withheld. Unmarked crossings are the finding; a marked
+crossing is a measured, capped disclosure.
+
+### 7.15 Operations *(built)*
 `ops_test.py`: the deployment file is read and the environment overrides it, an
 unknown mode refuses to start, rotation keeps the whole history verifiable
 across three files, `check` exits 0 when healthy, `metrics` carries counters
 and no values, and a `whois` lookup leaves a ledger record while a credential
 is never returned.
 
-### 7.14 Ledger integrity *(built)*
+### 7.16 Ledger integrity *(built)*
 `ledger_test.py` rewrites, deletes, reorders, forges and truncates records and
 asserts each is caught, including the case that is only caught by an anchor kept
 off the machine. `gwl __ledger` reports the live chain's state; the vault is its
