@@ -12,9 +12,9 @@ encoder, the vault (pseudonyms, credentials, audit ledger), the verifier
 (independent whitelist, fails closed), and an allowlist proxy that is the
 page's only route off the machine. The outbound message is a typed document whose leaves
 validate themselves, so page text has no representation in it. Measured state:
-22/22 canary channels withheld, 5/5 controls asserted on a cold render, eleven
+22/22 canary channels withheld, 5/5 controls asserted on a cold render, twelve
 suites green, the blind harvest benchmark at 45/45 on a freshly seeded site,
-audit chain intact. Twenty-four findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
+audit chain intact. Twenty-six findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
 (structure over discipline), §3.16 (the browser leaks too), §3.18 (a suite can
 pass without testing anything), §3.19 and §3.21 (a check must not
 source its reference data — by argument, file or default — from the thing it
@@ -619,6 +619,75 @@ Two properties it needs, and one near-miss:
   not a review decision, and making the operator's tool capable of it would
   mean one tired afternoon is all it takes.
 
+### 3.25 The isolation you can have without privilege, and the one you cannot
+
+`./isolate.sh` runs a command in a network namespace with **no route off this
+machine**, and the gateway's command surface keeps working inside it, because a
+unix socket is a filesystem object and crosses the namespace while TCP cannot.
+So P2's broker criterion — *"curl from the broker's namespace fails"* — is met,
+and met by the kernel rather than by our code. The model-facing side now drives
+a browser it cannot reach, over a network it does not have.
+
+Two mechanics worth recording, because both cost an hour:
+
+- **Two stages.** Unprivileged `unshare --user --net` is available, but
+  bringing loopback up inside needs CAP_NET_ADMIN, which survives `exec` only
+  at euid 0 — and running as root breaks everything that reads `$HOME` or
+  `/run/user/$(id -u)`. Stage one maps us to root and brings `lo` up; stage two
+  nests a second user namespace mapping us back to our real uid, which the
+  first namespace sees as 0. Ownership then reads correctly all the way down.
+- **A relay, not a route.** For traffic that must leave, the proxy also listens
+  on a unix socket and `gateway/relay.py` carries TCP from inside the namespace
+  to it. That is what turns "the browser's only way out is the audited proxy"
+  from a browser setting into a property of the namespace. A `--proxy-server`
+  flag is a request the browser may ignore — §3.16 caught two of its own
+  features doing exactly that — while a missing route cannot be ignored by a
+  page, a plugin or an undocumented feature.
+
+**What privilege is still needed, stated rather than implied.** The browser
+cannot go inside the namespace on this machine: snap-confine refuses to run in
+a nested user namespace (*"cannot fstatat() in canonical tools directory"*).
+`netns_test.py` asserts that failure, so if it ever stops failing this section
+is wrong and should be rewritten. A deployment that wants the browser isolated
+uses a non-snap Chromium, or a root-created veth pair into the proxy. The vault
+under its own uid likewise needs a uid to drop to; `VAULT_UID` is honoured and
+the daemon refuses to start if it cannot adopt it, which is the right failure.
+
+And the negative control matters here as much as anywhere (§3.18): the suite
+checks that **without** the relay the configured origin is unreachable too.
+Otherwise "it worked through the proxy" may just be "it worked".
+
+### 3.26 Say which controls the kernel enforces and which ones are promises
+
+`posture.py` reports every control as one of three things, and the vocabulary
+is the point:
+
+- **ENFORCED** — the kernel or the filesystem stops it. Not us.
+- **CONVENTIONAL** — it holds because our code is correct and nothing stands in
+  the way of a bug or a determined local process.
+- **ABSENT** — not in force here at all.
+
+Current reading on this machine: **4 enforced, 6 conventional, 5 absent.** A
+conventional control is not worthless — most of this system's value is careful
+code — but a deployment that calls it enforced is lying to itself, and this
+tool exists so the lie has to be told out loud.
+
+It earned its place on the first run by finding something no amount of code
+review would have: this repository lives on **fuseblk**, which carries no unix
+permissions at all. Every file reads 0777 whatever the code asks for. The
+`0o600` the ledger and the vault request is not applied, and the first version
+of the report cheerfully called the ledger key "not readable by others" on the
+strength of a mode that cannot be set. Any control resting on a file mode is
+*absent* here, including the operator's approval files, whose authority was
+supposed to come from file ownership (§3.24). The report says so at the top
+now, and the fix is a deployment decision — put `logs/` on a filesystem that
+carries permissions — not a patch.
+
+**Implication:** a security property that depends on the filesystem, the
+distribution's packaging or the kernel's configuration is not a property of the
+code, and it should be reported per machine, by a tool, not asserted once in a
+document.
+
 ## 4. Target architecture
 
 ```
@@ -874,27 +943,30 @@ README without reading the source.
 18. **A convention is not a boundary.** A `__` prefix, a method the code "does
     not call", a field the caller "always fills honestly" — each was a hole
     here (§3.14, §3.17, and the credential-policy inversion in P2).
-19. **A control nobody can see is working is not working.** A detector
+19. **Say which controls the kernel enforces and which are promises** (§3.26),
+    per machine, with a tool. A property that depends on the filesystem, the
+    packaging or the kernel's configuration is not a property of the code.
+20. **A control nobody can see is working is not working.** A detector
     shadowed by a broader one (§3.22), a pack that loads but never fires, a
     refusal that needs a restart (§3.24) — each reads as coverage from the
     outside. Assert the effect, in the configuration you deploy.
-20. **Measure the path the string actually takes** (§3.23), or you will fix
+21. **Measure the path the string actually takes** (§3.23), or you will fix
     the wrong component. And measure both error directions: over-redaction is
     how a control gets switched off.
-21. **Authority, not just the call, has to move.** Splitting a check into its
+22. **Authority, not just the call, has to move.** Splitting a check into its
     own process means nothing while its reference data still comes from the
     party being checked — by argument, by file, or by default (§3.19, §3.21).
-22. **Prefer unrepresentable to rejected.** A refused message means the bad
+23. **Prefer unrepresentable to rejected.** A refused message means the bad
     value existed and something caught it. Give the encoder no way to write it
     (§3.20) — and then watch the leaf choices, because that is where the same
     mistake goes to live.
-23. **Ask who supplies a check's reference data.** If it is the component
+24. **Ask who supplies a check's reference data.** If it is the component
     being checked, the check is a style guide (§3.19). And a control that
     no-ops when it crashes is absent exactly when it is needed: fail closed.
-24. **Every negative test needs a positive control.** "Nothing leaked" and
+25. **Every negative test needs a positive control.** "Nothing leaked" and
     "nothing ran" are indistinguishable without one, and the suite will report
     the second as the first (§3.18).
-25. **Trust no vendor flag you have not watched.** `--disable-features=
+26. **Trust no vendor flag you have not watched.** `--disable-features=
     PasswordLeakDetection` did not stop the password leak check; the proxy did
     (§3.16). Verify controls by observing the wire, not by reading the manual.
 
@@ -990,7 +1062,15 @@ each reported per stage and per path. `packs_test.py` holds every detector to
 its own vectors, asserts the kind survives in the configuration as deployed,
 and asserts that no pack redacts ordinary interface furniture.
 
-### 7.11 Ledger integrity *(built)*
+### 7.11 Isolation *(built)*
+`netns_test.py`: a command in the namespace has no route to the application's
+own port, still drives the gateway over its unix socket, reaches the configured
+origin only through the relay and the proxy, is refused for any other host, and
+has the refusal counted. Plus the negative control (without the relay, nothing
+is reachable) and an assertion of the one constraint this machine imposes
+(§3.25). `posture.py` reports enforced / conventional / absent per deployment.
+
+### 7.12 Ledger integrity *(built)*
 `ledger_test.py` rewrites, deletes, reorders, forges and truncates records and
 asserts each is caught, including the case that is only caught by an anchor kept
 off the machine. `gwl __ledger` reports the live chain's state; the vault is its
