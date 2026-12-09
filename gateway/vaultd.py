@@ -44,7 +44,10 @@ from ledger import Ledger                   # noqa: E402
 SOCK = os.environ.get("VAULT_SOCK",
     os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "privacy-vault.sock"))
 VAULT_F = os.path.join(ROOT, "logs", "vault.json")
-LEDGER_F = os.path.join(ROOT, "logs", "ledger.jsonl")
+# overridable, because a test that writes into the operator's live ledger adds
+# a second writer to a chain that permits exactly one -- which is how this was
+# noticed: the suite broke the running session's chain
+LEDGER_F = os.environ.get("LEDGER_PATH", os.path.join(ROOT, "logs", "ledger.jsonl"))
 SECRET_RE = __import__("re").compile(r"\[SECRET_[A-Z0-9_]+\]")
 
 

@@ -400,7 +400,9 @@ These are the things that would need work before this guards real data.
 | `gateway/vault.py` | pseudonym ↔ plaintext, session-scoped, local only |
 | `gateway/vaultd.py` | the vault as its own process: no op returns a real value |
 | `gateway/vaultclient.py` | what the encoder gets instead: a socket and a narrow API |
-| `gateway/verify.py` | the whitelist second opinion: every word must have provenance |
+| `gateway/verify.py` | the whitelist itself: every word must have provenance |
+| `gateway/verifyd.py` | that check as its own process; sources its own whitelist |
+| `gateway/verifyclient.py` | the encoder's side of it: ask, obey, fail closed |
 | `gateway/vocab.py` | the registry: which page literals may cross, and when |
 | `gateway/egressd.py` | the page's network: one allowed destination, the rest refused |
 | `gateway/ledger.py` | hash-chained append-only audit log, written only by the vault |
@@ -415,6 +417,7 @@ These are the things that would need work before this guards real data.
 | `canary_test.py` | plants a sentinel in every channel; asserts the sweep ran |
 | `ledger_test.py` | rewrites, deletes, reorders and truncates records; all must show |
 | `egress_test.py` | four exfiltration routes, with a control run that must succeed |
+| `verifyd_test.py` | the verifier refuses, cannot be widened by its caller, fails closed |
 | `compare.py` | builds `report.html`: real value / verdict / what the model saw |
 | `logs/decisions.jsonl` | every classifier verdict with plaintext; local only |
 | `viewer.py` | split-screen operator view on 127.0.0.1:8712; local only |

@@ -22,7 +22,8 @@ ORIGIN = "http://127.0.0.1:8798"
 RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 SOCKS = {"GW_SOCK": os.path.join(RUN, "canary-gw.sock"),
          "GW_LOCAL_SOCK": os.path.join(RUN, "canary-gw-local.sock"),
-         "VAULT_SOCK": os.path.join(RUN, "canary-vault.sock")}
+         "VAULT_SOCK": os.path.join(RUN, "canary-vault.sock"),
+         "VERIFY_SOCK": os.path.join(RUN, "canary-verify.sock")}
 # its own egress proxy and debug port too, so a run can coexist with the
 # operator's stack instead of quietly borrowing its browser
 PORTS = {"EGRESS_PORT": "8722", "CDP_PORT": "9334"}
@@ -119,6 +120,10 @@ def main():
         "verifier_rejections": lambda v: v == 0,
         "egress_blocks":       lambda v: v == 0,
         "registry_pending":    lambda v: v >= 1,
+        # the verifier is a separate process now, and a process can be absent.
+        # The gateway fails closed when it is, so this asserts that the run
+        # was not merely "clean" but actually checked.
+        "verifier_alive":      lambda v: v == 1,
     }
     # Deliberately NOT asserted here: slot_cohort. Whether it fires depends on
     # the local model judging some cell harmless for its neighbours to

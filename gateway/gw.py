@@ -23,7 +23,7 @@ import egressd                             # noqa: E402
 from scrubber import (LocalClassifier, scrub_text, scrub_cohort, regex_hits,
                       STATS)                # noqa: E402
 from vocab import Registry                 # noqa: E402
-from verify import verify                  # noqa: E402
+from verifyclient import VerifyClient      # noqa: E402
 from browser import Browser                # noqa: E402
 
 # Two sockets, because a prefix is not a boundary.
@@ -43,6 +43,8 @@ LOCAL_SOCK = os.environ.get("GW_LOCAL_SOCK",
 VAULT_F   = os.path.join(ROOT, "logs", "vault.json")
 VAULT_SOCK = os.environ.get("VAULT_SOCK",
     os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "privacy-vault.sock"))
+VERIFY_SOCK = os.environ.get("VERIFY_SOCK",
+    os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "privacy-verify.sock"))
 # the ledger lives with the vault, which is its only writer -- this process
 # asks for records through LedgerProxy and holds no MAC key
 CACHE_F   = os.path.join(ROOT, "logs", "clf-cache.json")
@@ -96,6 +98,9 @@ class Gateway:
         self.vault.set_origin(ORIGIN)
         self.led = LedgerProxy(self.vault)
         self.proxy.recorder = self.led
+        # after the vault, which it asks for the list of minted pseudonyms
+        self.verifier = VerifyClient(VERIFY_SOCK)
+        self.verifier.set_origin(ORIGIN)
         self.blocked = 0
         self.rejected = 0
         self.prose_words = 0
@@ -180,32 +185,37 @@ class Gateway:
         return text
 
     def second_opinion(self, payload):
-        """Independent check: nothing leaves whose provenance is unknown.
+        """Ask the verifier, and send what it hands back.
 
-        The guard is a blacklist -- it knows what must not appear. This is a
-        whitelist: every word must be a pseudonym the vault minted, a literal
-        the registry approved, the configured origin, or the gateway's own
-        vocabulary. Page-authored text crossing verbatim is marked by the
-        encoder and counted here against a policy cap rather than waved past.
-        A separate implementation on purpose: every leak in this project was
-        our own bug, three of them introduced while fixing the previous two.
+        The guard is a blacklist -- it knows what must not appear. The verifier
+        is a whitelist: every word must be a pseudonym the vault minted, a
+        literal the registry approved, the configured origin, or one of the
+        reviewed words of the gateway's own vocabulary.
+
+        It runs in its own process (gateway/verifyd.py) and sources that
+        whitelist itself -- pseudonyms from the vault, approved literals from
+        the registry files. This function passes the candidate message and
+        nothing else. There is deliberately no argument with which this process
+        could say "also allow these words", because for a while there was: the
+        encoder handed in its own idea of the whitelist, which made a
+        bookkeeping bug here enough to widen it.
+
+        If the verifier cannot be reached, the client returns a refusal. A
+        check that becomes optional when it crashes is optional.
         """
-        problems, prose = verify(
-            payload, set(self.vault.tokens()), self.schema | self.registry.approved,
-            ORIGIN, max_prose_run=MAX_PROSE_RUN,
-            max_prose_words=MAX_PROSE_WORDS)
-        self.prose_words = sum(len(r.split()) for r in prose)
-        if not problems:
-            self.led.append("verdict", verdict="accepted", prose_words=self.prose_words)
-            return payload
-        self.rejected += 1
-        self.led.append("verdict", verdict="rejected", problems=len(problems),
-                        lines=sorted({ln for ln, _ in problems}))
-        detail = "\n   ".join(f"line {ln}: {w}" for ln, w in problems[:6])
-        self.local_log(f"VERIFIER REJECTED a message:\n   {detail}")
-        return ("!! VERIFIER REJECTED -- the message contained words of unknown "
-                "provenance, so none of it was sent.\n   "
-                + "\n   ".join(f"line {ln}: <{len(w)} chars>" for ln, w in problems[:6]))
+        text, ok, rep = self.verifier.check(payload)
+        self.prose_words = (rep or {}).get("prose_words", 0)
+        if ok:
+            return text
+        self.rejected = (rep or {}).get("rejected", self.rejected + 1)
+        if rep and rep.get("problems"):
+            # the operator's copy names the words; the model's copy, built in
+            # the verifier, names only the line and the length
+            detail = "\n   ".join(f"line {ln}: {w}" for ln, w in rep["problems"])
+            self.local_log(f"VERIFIER REJECTED a message:\n   {detail}")
+        else:
+            self.local_log("VERIFIER UNREACHABLE: nothing was sent")
+        return text
 
     def local_log(self, text):
         with open(LOCAL_F, "a") as f:
@@ -555,6 +565,7 @@ class Gateway:
             m = dict(getattr(self, "manifest", {}))
             m["prose_words"] = self.prose_words
             m["verifier_rejections"] = self.rejected
+            m["verifier_alive"] = 1 if self.verifier.stats() else 0
             m["egress_blocks"] = self.blocked
             return json.dumps(m, sort_keys=True)
         if cmd == "__ledger":
@@ -566,6 +577,10 @@ class Gateway:
                 (st["head"] or {}).get("seq", "?"),
                 "chain intact" if not st["problems"] else
                 "CHAIN BROKEN\n  " + "\n  ".join(st["problems"])))
+        if cmd == "__verify":
+            st = self.verifier.stats()
+            return (json.dumps(st, sort_keys=True) if st else
+                    "the verifier is not answering -- nothing can be emitted")
         if cmd == "__egress":
             return ("allowed destinations: " + ", ".join(
                         f"{h}:{p}" for h, p in sorted(egressd.ALLOWED))
@@ -748,6 +763,7 @@ def serve():
         except OSError:
             break
     gw.br.close()
+    gw.verifier.close()
     gw.vault.close()
 
 

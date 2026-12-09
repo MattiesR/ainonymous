@@ -5,7 +5,8 @@
 #   right  127.0.0.1:8714  what Claude sees, follows the left window, display only
 #   gw     unix socket     the gateway the remote model drives with ./gwc
 #   vault  unix socket     the pseudonym map and the audit ledger, own process
-#                          (started by the gateway; ./gwl is the operator side)
+#   verify unix socket     the independent whitelist check, own process
+#                          (both started by the gateway; ./gwl is the operator side)
 #   viewer 127.0.0.1:8712  text split screen (optional second view)
 #
 #   --warm   keep the classifier cache (fast, but revisits are pre-judged)
