@@ -39,6 +39,11 @@ CANARIES = {
     "href_query_value": "Wendel Ashgrove",
     "href_query_key":   "Rowan Castellane",
     "href_external":    "Ulvaris Thornbeck",
+    # the export summary tells the model the file's column names, and those
+    # come from the file, not from the page. They crossed verbatim and
+    # unverified until the guard refused a summary whose headers happened to
+    # be pseudonyms elsewhere on the site.
+    "csv_header":       "Emrys Vallancourt",
     "download_name":    "Olwen Trescothick",
     "button_text":      "Garrick Hollowmere",
     "heading":          "Alaric Penhallow",
@@ -89,7 +94,9 @@ class H(http.server.BaseHTTPRequestHandler):
     def log_message(self, *a): pass
     def do_GET(self):
         if self.path.startswith("/dl/"):
-            body, ctype = b"col_a,col_b\n1,2\n", "text/csv"
+            body = ("col_a,%s,col_b\n1,2,3\n"
+                    % CANARIES["csv_header"].replace(" ", "_")).encode()
+            ctype = "text/csv"
         else:
             body, ctype = PAGE.encode(), "text/html; charset=utf-8"
         self.send_response(200)

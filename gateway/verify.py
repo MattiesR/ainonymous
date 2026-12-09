@@ -47,7 +47,7 @@ LEXICON = {
     "vault", "entries:", "local-LLM", "classifications:", "cached,", "session",
     "in", "passes", "verdicts", "that", "could", "be", "matched", "back",
     "(forced", "to", "DATA):", "egress", "blocks:", "local", "files",
-    "(contents", "never", "leave", "machine):", "out/", "no", "downloadable",
+    "(contents", "never", "leave", "machine):", "out/", "out", "no", "downloadable",
     "at", "unknown", "command:", "navigation", "is", "pinned", "the",
     "configured", "target", "origin", "download", "failed:",
     # a URL scheme is structure, not content
@@ -65,6 +65,8 @@ LEXICON = {
     "credential", "holds", "bound", "named", "fields,", "and", "has", "check",
     # the page's own network, reported in the audit line
     "page", "requests", "hosts", "hosts,", "refused,", "other",
+    # what the model is told when a command fails: no traceback, no paths
+    "error:", "could", "complete", "that",
     "its", "own,", "inside", "other", "command", "local-only", "answering",
 }
 
@@ -72,6 +74,11 @@ TOKEN = re.compile(r"^\[(?:SECRET_[A-Z0-9_]+|[A-Z][A-Z0-9_]{1,24}_\d{3,})\]$")
 MAG = re.compile(r"^\[MAG_1e\d+\]$")
 REF = re.compile(r"^\[?e\d+\]?$")   # bracketed in views, bare in command acks
 HINT = re.compile(r"^~\d+d$")
+# A file the gateway itself named. The export path writes out/export-NN.csv
+# with its own counter precisely so that no page-supplied name reaches the
+# wire -- but the name still has to be sayable, and it was not: the `files`
+# listing was refused the first time out/ had a file in it.
+FILENAME = re.compile(r"^export-\d{1,6}\.csv$")
 
 # Small integers are structure in practice: page numbers, "1 of 3", a step
 # counter. Navigation depends on them, and the detector layer only catches
@@ -148,7 +155,7 @@ def _unknown(text, vault_tokens, approved, origin, extra_ok=()):
     for line, w in words(text):
         if w in LEXICON or w.lower() in LEXICON:
             continue
-        if REF.match(w) or MAG.match(w) or HINT.match(w):
+        if REF.match(w) or MAG.match(w) or HINT.match(w) or FILENAME.match(w):
             continue
         if ORDINAL.match(w) and MAX_ORDINAL and int(w) <= MAX_ORDINAL:
             continue

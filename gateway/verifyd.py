@@ -129,6 +129,11 @@ class Verifier:
         if op == "origin":
             self.origin = req["origin"]
             return {"ok": True}
+        if op == "lexicon":
+            # the guard asks for this: a word that is part of the gateway's own
+            # reviewed voice cannot be treated as a page disclosure, and one
+            # source of truth for that list is better than two copies
+            return {"words": sorted(LEXICON)}
         if op == "stats":
             return {"checked": self.checked, "rejected": self.rejected,
                     "prose_words": self.prose_words,

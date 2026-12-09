@@ -33,6 +33,23 @@ PORTS = {"EGRESS_PORT": "8722", "CDP_PORT": "9334"}
 ACCEPTED = {"href_path"}
 
 
+def free_port(port):
+    """Stop whatever is listening on one of this suite's own ports.
+
+    A previous run's gateway can outlive its sockets -- its egress proxy keeps
+    the port, the next run cannot bind, and the gateway dies in its
+    constructor. By pid from `ss`, never by pkill -f: on this machine a
+    pattern match has killed the calling shell three times.
+    """
+    out = subprocess.run(f"ss -lptnH 'sport = :{port}'", shell=True,
+                         capture_output=True, text=True).stdout
+    for m in re.finditer(r"pid=(\d+)", out):
+        try: os.kill(int(m.group(1)), 15)
+        except OSError: pass
+    if out.strip():
+        time.sleep(1.5)
+
+
 def run(cmd, **kw):
     env = dict(os.environ, **SOCKS, **PORTS) if "--serve" in sys.argv else dict(os.environ)
     return subprocess.run(cmd, shell=True, capture_output=True, text=True,
@@ -53,6 +70,7 @@ def main():
         time.sleep(1.5)
         # a previous run's Chromium cannot be signalled on a snap install, so
         # ask it to exit over the protocol before claiming its debug port
+        free_port(int(PORTS["EGRESS_PORT"]))
         run(f'cd {ROOT} && {PY} -c \'import sys; sys.path.insert(0, "gateway"); '
             f'from browser import close_stale; close_stale({PORTS["CDP_PORT"]})\'')
         for sk in SOCKS.values():
@@ -70,12 +88,23 @@ def main():
     # there would be asserting the wrong thing
     cold = json.loads(run(f"cd {ROOT} && ./gwl __manifest").stdout or "{}")
     run(f"cd {ROOT} && ./gwc view")
+    # the export path is a channel of its own: the summary names the file's
+    # own column headers. Find the download link and run it.
+    page = run(f"cd {ROOT} && ./gwc view").stdout or ""
+    m = re.search(r"\[(e\d+)\] link  '[^']*'  -> \S*\.csv", page)
+    exported = run(f"cd {ROOT} && ./gwc export {m.group(1)}").stdout if m else ""
     egress = open(EGRESS).read() if os.path.exists(EGRESS) else ""
 
     # Assert the sweep happened before believing what it says. A gateway that
     # never started produces an empty transcript, an empty transcript contains
     # no sentinels, and every channel is then reported "withheld" -- a suite
     # that passes loudest when it tested nothing. This caught a real hang.
+    # the csv_header canary rides in an export summary, so a sweep that never
+    # exported anything reports that channel clean without having tested it
+    if "saved" not in (exported or ""):
+        print("the export channel was not exercised -- csv_header is untested")
+        print((exported or "no download link was found in the view")[:300])
+        return 1
     if "url:" not in (first.stdout or "") or len(egress) < 200:
         print("the gateway did not answer -- nothing was tested")
         print((first.stdout or first.stderr or "")[:400])
@@ -133,6 +162,18 @@ def main():
     # classifier instead, which is deterministic. The canary for that column
     # still checks the output, which is what matters here.
     broken = [k for k, ok in expected.items() if not ok(man.get(k, 0))]
+    # A policy check rather than a canary: a count is disclosed as a magnitude
+    # bucket, never as a figure. The verifier enforces this above MAX_ORDINAL,
+    # so what this catches is a lexicon or grammar change that lets a larger
+    # one through -- and the export summary did exactly that once, printing an
+    # exact row count because the encoder reached for the wrong leaf.
+    bare = [w for w in re.findall(r"(?<![\w\[~])\d{3,}(?![\w\]])", egress)
+            if w not in ("127", "0", "8798")]
+    print(f"bare figures of 3+ digits in the transcript: {len(bare)} "
+          + ("PASS" if not bare else f"FAIL {bare[:6]}"))
+    if bare:
+        leaks.append("policy:unbucketed_count")
+
     print(f"controls asserted : {len(expected) - len(broken)}/{len(expected)}"
           + (f"  BROKEN: {broken}" if broken else ""))
     if broken:

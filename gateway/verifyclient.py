@@ -64,6 +64,9 @@ class VerifyClient:
             return (UNREACHABLE, False, None)
         return (rep["text"], bool(rep.get("ok")), rep)
 
+    def lexicon(self):
+        return set((self._call(op="lexicon") or {}).get("words") or [])
+
     def stats(self):
         return self._call(op="stats") or {}
 

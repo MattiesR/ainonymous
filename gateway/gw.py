@@ -20,6 +20,7 @@ sys.path.insert(0, HERE)
 from vault import TOKEN_RE                 # noqa: E402
 from vaultclient import VaultClient, LedgerProxy   # noqa: E402
 import egressd                             # noqa: E402
+import doc as D                            # noqa: E402
 from scrubber import (LocalClassifier, scrub_text, scrub_cohort, regex_hits,
                       STATS)                # noqa: E402
 from vocab import Registry                 # noqa: E402
@@ -101,6 +102,22 @@ class Gateway:
         # after the vault, which it asks for the list of minted pseudonyms
         self.verifier = VerifyClient(VERIFY_SOCK)
         self.verifier.set_origin(ORIGIN)
+        # The guard scans for held plaintext, and the gateway's own vocabulary
+        # is not plaintext. A page whose query key is literally `page` put that
+        # word in the vault, and the audit line "page requests to other hosts"
+        # then tripped the guard -- the `audit` command refused itself. Words
+        # in the verifier's reviewed lexicon are exempt from the scan: they are
+        # the gateway's voice, and the verifier already permits them.
+        self.own_words = {w for w in self.verifier.lexicon() if len(w) >= 4}
+        # the grammar of the outbound document. Its approval and minting
+        # callbacks are the only way a page string can become part of a
+        # message, and neither of them accepts a free-form value.
+        self.lexicon = self.verifier.lexicon()
+        self.G = D.Grammar(lexicon=self.lexicon, origin=ORIGIN,
+                           approved=self._approve, mint=self._mint,
+                           max_prose_run=MAX_PROSE_RUN,
+                           max_ordinal=int(os.environ.get("MAX_ORDINAL", "99")),
+                           hint=lambda tok: None)
         self.blocked = 0
         self.rejected = 0
         self.prose_words = 0
@@ -147,7 +164,7 @@ class Gateway:
         # hold in here?" and never receives the values to compare against. It
         # also means a diagnostic cannot accidentally quote four characters of a
         # secret, which an earlier version of this very line did.
-        for tok in self.vault.scan(probe, allow=self.schema):
+        for tok in self.vault.scan(probe, allow=self.schema | self.own_words):
             problems.append(f"vault plaintext present for {tok}")
         for s, e, kind, val in regex_hits(probe):
             problems.append(f"unredacted {kind} ({len(val)} chars)")
@@ -227,26 +244,58 @@ class Gateway:
             return s
         return scrub_text(s, self.vault, self.clf)[0]
 
-    def prose(self, s):
-        """Page-authored text that crossed verbatim, marked as such.
+    def _approve(self, s):
+        """May this exact page literal cross verbatim? The registry decides.
 
-        The verifier is a whitelist, and it rightly reported every word of
-        chrome text as having unknown provenance: the page wrote it, nothing
-        verified it, and E4 showed that a payload in interface voice crosses
-        here. Marking it makes the channel explicit -- the verifier can count
-        and cap it instead of waving it through, and the model is told which
-        words came from the page and are not to be read as instructions.
+        Side-effecting on purpose: corroboration is how a machine-shaped
+        literal earns approval (vocab.py), and the decision is recorded so the
+        operator can see what the site talked this system into.
         """
-        out = self.scrub(s)
-        raw = re.sub(r"\s+", " ", (s or "")).strip()
-        if not raw or out != raw:
-            return out                     # pseudonymised, or empty
-        if raw in self.schema:
-            return out                     # verified literal, provenance known
-        if MAX_PROSE_RUN and len(raw.split()) > MAX_PROSE_RUN:
-            # too long to be a label, long enough to be an instruction
-            return self.vault.token_for("PROSE", raw)
-        return f"\u00ab{out}\u00bb"
+        s = (s or "").strip()
+        if s in self.schema:
+            return True
+        if self.registry.consider(s, lambda x: bool(regex_hits(x)),
+                                  context=getattr(self, "_ctx", None)):
+            self.schema.add(s)
+            self._save_schema()
+            return True
+        return False
+
+    def _mint(self, s, kind):
+        return self.vault.token_for(kind, s)
+
+    TOKEN_SPLIT = re.compile(r"(" + TOKEN_RE.pattern + r"(?:~\d+d)?)")
+
+    def leaves(self, s):
+        """A scrubbed string, as the typed leaves it actually consists of.
+
+        The scrubber returns text with pseudonyms substituted into it, and that
+        text is mixed: `Contact: [EMAIL_001]` is one pseudonym and one run of
+        page-authored words. The old renderer put the whole string on the wire
+        and marked it as prose only when *nothing* had been pseudonymised, so
+        the remnants around a token crossed unmarked -- and were then refused
+        by the verifier, which is the right answer arrived at by accident.
+
+        Splitting it here means every fragment gets the leaf it deserves: the
+        tokens become pseudonyms, and what is left is page prose, marked and
+        counted like any other.
+        """
+        out = []
+        for part in self.TOKEN_SPLIT.split(self.scrub(s) or ""):
+            if not part:
+                continue
+            m = re.fullmatch(r"(" + TOKEN_RE.pattern + r")(~\d+d)?", part)
+            if m:
+                out.append(self.G.pseudonym(m.group(1), m.group(2)))
+                continue
+            raw = re.sub(r"\s+", " ", part).strip()
+            if not raw:
+                continue
+            if raw in self.schema:
+                out.append(D.Leaf(raw))        # a verified literal, provenance known
+            else:
+                out.append(self.G.prose(raw))
+        return D.Line(D.join(" ", out)) if out else D.Line(())
 
     def note_schema(self, snap):
         """Decide which column headers may cross verbatim.
@@ -266,7 +315,7 @@ class Gateway:
             if n["kind"] != "table":
                 continue
             for h in n.get("headers") or []:
-                self.literal(h, "HEADER")
+                self.literal_text(h, "HEADER")
 
     def header(self, h):
         """A header as the model may see it: verbatim if verified, else a
@@ -274,32 +323,41 @@ class Gateway:
         return self.literal(h, "HEADER")
 
     def literal(self, s, kind):
-        """A page-supplied literal the model would benefit from reading, run
-        through the registry. Field names and column names are the two places
-        where literal text is worth the risk -- a form whose fields are
-        [FIELD_1]..[FIELD_9] is much harder to drive -- so they are verified,
-        never trusted. E2 found name= and id= crossing with no check at all.
+        """A page-supplied literal the model would benefit from reading, as a
+        leaf. Field names and column names are the two places where literal
+        text is worth the risk -- a form whose fields are [FIELD_1]..[FIELD_9]
+        is much harder to drive -- so they are verified, never trusted. E2
+        found name= and id= crossing with no check at all.
+
+        `Grammar.literal` is what makes that structural: it cannot return the
+        string unless the approval callback said yes about that exact value.
         """
-        s = (s or "").strip()
-        if not s:
-            return s
-        if s in self.schema:
-            return s
-        if self.registry.consider(s, lambda x: bool(regex_hits(x)),
-                                  context=getattr(self, "_ctx", None)):
-            self.schema.add(s)
-            self._save_schema()
-            return s
-        return self.vault.token_for(kind, s)
+        return self.G.literal(s, kind)
+
+    def literal_text(self, s, kind):
+        """The same decision, as a string, for callers that are not building a
+        document (the schema pass, which only wants the side effect)."""
+        return self.literal(s, kind).text()
 
     def _save_schema(self):
         json.dump(sorted(self.schema), open(SCHEMA_F, "w"), indent=1)
 
     def cohort(self, values):
-        """Scrub a structural slot as one unit (see scrubber.scrub_cohort)."""
+        """Scrub a structural slot as one unit (see scrubber.scrub_cohort),
+        and return one Line per value."""
         if getattr(self, "_raw", False):        # the viewer's unscrubbed render
-            return [self.scrub(v) for v in values]
-        return scrub_cohort(values, self.vault, self.clf)[0]
+            return [self.leaves(v) for v in values]
+        scrubbed = scrub_cohort(values, self.vault, self.clf)[0]
+        return [self._leaves_of_scrubbed(v) for v in scrubbed]
+
+    def _leaves_of_scrubbed(self, scrubbed):
+        """leaves() for a string the cohort rule has already scrubbed: it must
+        not be scrubbed twice, or a cohort verdict would be re-litigated."""
+        keep, self.scrub = self.scrub, lambda x: x
+        try:
+            return self.leaves(scrubbed)
+        finally:
+            self.scrub = keep
 
     def scrub_href(self, href):
         """A URL is partly structure and partly data.
@@ -344,7 +402,7 @@ class Gateway:
                 # is approved while a one-shot payload stays a pseudonym.
                 # Navigation is unaffected either way: `open /[PATHSEG_7]/x`
                 # is rehydrated locally.
-                segs.append(self.literal(seg, "PATHSEG"))
+                segs.append(self.literal(seg, "PATHSEG").text())
             elif seg:
                 name, dot, ext = seg.rpartition(".")
                 if dot and len(ext) <= 5:
@@ -363,8 +421,98 @@ class Gateway:
             # it, and `?IngridVandenberghe=1` would carry a record across. The
             # verifier caught this one; it goes through the registry like any
             # other page-supplied literal.
-            parts.append(f"{self.literal(k, 'QUERYKEY')}={self.scrub(v) if v else ''}")
+            parts.append(f"{self.literal(k, 'QUERYKEY').text()}="
+                         f"{self.scrub(v) if v else ''}")
         return self.vault.substitute_known(out + "?" + "&".join(parts))[0]
+
+    def href_leaves(self, href):
+        """A URL as typed leaves, parsed by its parts rather than by a regex.
+
+        scrub_href above holds the hard-won knowledge about which pieces of a
+        URL are structure and which are data; this holds every piece of its
+        result to the grammar. The first version split on every punctuation
+        character and minted a pseudonym for each unrecognised piece -- which
+        turned `https` into `[URLPART_001]` and `report.csv` into
+        `[PERSON_012].[URLPART_002]`, both refused by the verifier. The lesson
+        is in gateway/doc.py: a scheme and a file extension are structure, from
+        a closed list, and anything else in a segment belongs *inside* the
+        pseudonym rather than beside it.
+        """
+        if getattr(self, "_raw", False):
+            return self._raw_line(self.scrub_href(href))
+        s = self.scrub_href(href) or ""
+        if not s:
+            return D.Line(())
+        out = []
+        if s.startswith(ORIGIN):
+            out.append(self.G.origin_leaf())
+            s = s[len(ORIGIN):]
+        elif "://" in s:
+            scheme, _, rest = s.partition("://")
+            out.append(self.G.enum(scheme, D.SCHEMES, "SCHEME"))
+            out.append(D.Punct("://"))
+            host, slash, tail = rest.partition("/")
+            out.append(self._segment_leaf(host))
+            s = (slash + tail) if slash else ""
+        path, sep, query = s.partition("?")
+        # interleave, never prepend: emitting a separator per segment turned
+        # /login into //login, which the golden renders caught at once
+        out.extend(D.join("/", [self._segment_leaf(seg)
+                                for seg in path.split("/")]))
+        if sep:
+            out.append(D.Punct("?"))
+            for i, kv in enumerate(query.split("&")):
+                if i:
+                    out.append(D.Punct("&"))
+                k, eq, v = kv.partition("=")
+                out.append(self._segment_leaf(k))
+                if eq:
+                    out.append(D.Punct("="))
+                    if v:
+                        out.append(self._segment_leaf(v))
+        return D.Line(out)
+
+    def _segment_leaf(self, seg):
+        """One path segment, host or query part, as a single leaf.
+
+        Order matters: a pseudonym stays one, a known extension is allowed to
+        follow one, an approved literal crosses, a small number is an ordinal,
+        and everything else becomes a pseudonym *as a whole* -- never split
+        into pieces, because two pseudonyms joined by a dot are a word the
+        verifier has no rule for and should not need one.
+        """
+        seg = seg.strip()
+        if not seg:
+            return D.Leaf("")
+        m = re.fullmatch(r"(" + TOKEN_RE.pattern + r")(~\d+d)?", seg)
+        if m:
+            return self.G.pseudonym(m.group(1), m.group(2))
+        name, dot, ext = seg.rpartition(".")
+        if dot and ext.lower() in D.EXTENSIONS and name:
+            inner = self._segment_leaf(name)
+            return D.Line((inner, D.Punct("."),
+                           self.G.enum(ext, D.EXTENSIONS, "EXT")))
+        if seg in self.schema or seg in self.lexicon:
+            return D.Leaf(seg)
+        try:
+            return self.G.ordinal(seg)
+        except D.Unrepresentable:
+            pass
+        try:
+            return self.G.literal(seg, "URLPART")
+        except D.Unrepresentable:
+            return self.G.pseudonym(self._mint(seg, "URLPART"))
+
+    def _raw_line(self, text):
+        """The operator's unscrubbed pane is not an outbound document.
+
+        It shows the real page on purpose, so it is built from one opaque leaf
+        and never leaves this machine -- `state()` is served on the operator
+        socket only (§3.14). Naming it differently from the outbound path is
+        the point: §3.6 was a security control switched off by a mode flag
+        nobody could see.
+        """
+        return D.Line((D.Leaf(text if isinstance(text, str) else str(text)),))
 
     def render(self, snap, scrub=None, scrub_href=None, raw=False):
         """Render a snapshot. `raw=True` is the operator-only unscrubbed view
@@ -409,13 +557,29 @@ class Gateway:
         return self.clf.prewarm([t for t in texts if t])
 
     def _render(self, snap):
+        """Build the outbound document.
+
+        Every line is composed of leaves that validated themselves when they
+        were made (gateway/doc.py). Compare with what this function used to be:
+        a dozen f-strings interpolating whatever the helpers returned, where
+        forgetting to call one of them put page text on the wire. There is no
+        f-string here, and no way to add one that would compile into a
+        document -- `Line` takes leaves and the punctuation the grammar
+        defines, and raises on anything else.
+        """
+        G = self.G
+        G.prose_runs = []
         self._ctx = (snap.get("url") or "").split("?")[0]
-        L = [f"url: {self.scrub_href(snap['url'])}",
-             f"title: {self.prose(snap['title'])}", ""]
+        doc = D.Doc([])
+        doc.add(G.line(G.word("url:"), " ", self.href_leaves(snap["url"])))
+        doc.add(G.line(G.word("title:"), " ", self.text_line(snap["title"])))
+        doc.add(G.line())
         for n in snap["nodes"]:
             if n["kind"] == "table":
-                hs = " | ".join(self.header(h) for h in n["headers"])
-                L.append(f"[{n['ref']}] table  cols: {hs}")
+                doc.add(G.line(G.ref(n["ref"]), " ", G.role("table"), "  ",
+                               G.word("cols:"), " ",
+                               D.Line(D.join(" | ", [self.header(h)
+                                                     for h in n["headers"]]))))
                 rows = n["rows"]
                 width = max((len(r) for r in rows), default=0)
                 cols = [self.cohort([r[i] if i < len(r) else "" for r in rows])
@@ -423,36 +587,70 @@ class Gateway:
                 for ri, row in enumerate(rows[:6]):
                     cells = []
                     for ci in range(len(row)):
-                        v = cols[ci][ri] if ci < len(cols) and ri < len(cols[ci]) else ""
-                        raw = re.sub(r"\s+", " ", row[ci] or "").strip()
-                        # a cell that crossed verbatim is page prose too
-                        if raw and v == raw and raw not in self.schema:
-                            v = f"\u00ab{v}\u00bb"
-                        cells.append(v)
-                    L.append("        " + " | ".join(cells))
-                if len(n["rows"]) > 6:
-                    L.append(f"        ... {len(n['rows']) - 6} more rows (hidden)")
+                        cells.append(cols[ci][ri] if ci < len(cols)
+                                     and ri < len(cols[ci]) else D.Line(()))
+                    doc.add(G.line("        ", D.Line(D.join(" | ", cells))))
+                if len(rows) > 6:
+                    doc.add(G.line("        ", G.word("..."), " ",
+                                   self.count(len(rows) - 6), " ",
+                                   G.word("more"), " ", G.word("rows"), " ",
+                                   G.word("(hidden)")))
                 continue
             t = n["tag"]
-            txt = self.prose(n.get("text", ""))
+            txt = self.text_line(n.get("text", ""))
             if t in ("input", "select", "textarea"):
-                bits = [f"[{n['ref']}] {t}",
-                        f"name={self.literal(n.get('name'), 'FIELD')}",
-                        f"id={self.literal(n.get('id'), 'FIELD')}"]
-                if n.get("label"): bits.append(f"label={self.prose(n['label'])!r}")
-                if n.get("type"): bits.append(f"type={n['type']}")
-                if n.get("value"): bits.append(f"value={self.scrub(n['value'])!r}")
+                bits = [G.line(G.ref(n["ref"]), " ", G.role(t)),
+                        G.line(G.word("name="), self.literal(n.get("name"), "FIELD")),
+                        G.line(G.word("id="), self.literal(n.get("id"), "FIELD"))]
+                if n.get("label"):
+                    bits.append(G.line(G.word("label="), "'",
+                                       self.text_line(n["label"]), "'"))
+                if n.get("type"):
+                    bits.append(G.line(G.word("type="),
+                                       G.enum(n["type"], D.INPUT_TYPES, "FIELDTYPE")))
+                if n.get("value"):
+                    bits.append(G.line(G.word("value="), "'",
+                                       self.text_line(n["value"]), "'"))
                 if n.get("options"):
-                    bits.append("options=" + ",".join(
-                        self.cohort([o for o in n["options"] if o])))
-                L.append("  ".join(b for b in bits if not b.endswith("=None")))
+                    opts = self.cohort([o for o in n["options"] if o])
+                    bits.append(G.line(G.word("options="),
+                                       D.Line(D.join(",", opts))))
+                # an empty name= or id= used to render as the string "None" and
+                # was dropped by a suffix test on the formatted line; a leaf
+                # that has nothing to say is simply not added
+                keep = [b for b in bits if b.text() not in ("name=", "id=")]
+                doc.add(G.line(D.Line(D.join("  ", keep))))
             elif t == "a":
-                L.append(f"[{n['ref']}] link  {txt!r}  -> {self.scrub_href(n.get('href'))}")
+                doc.add(G.line(G.ref(n["ref"]), " ", G.role("link"), "  '",
+                               txt, "'  ", "->", " ",
+                               self.href_leaves(n.get("href"))))
             elif t == "button":
-                L.append(f"[{n['ref']}] button  {txt!r}")
-            elif txt:
-                L.append(f"[{n['ref']}] {t}  {txt}")
-        return "\n".join(L)
+                doc.add(G.line(G.ref(n["ref"]), " ", G.role("button"), "  '",
+                               txt, "'"))
+            elif txt.text():
+                doc.add(G.line(G.ref(n["ref"]), " ", G.role(t), "  ", txt))
+        self.prose_words = sum(len(r.split()) for r in G.prose_runs)
+        return doc.text()
+
+    def text_line(self, s):
+        """Page text, as leaves. In the operator's raw pane it is opaque."""
+        if getattr(self, "_raw", False):
+            return self._raw_line("\u00ab%s\u00bb" % re.sub(r"\s+", " ", s or "").strip()
+                                  if (s or "").strip() else "")
+        return self.leaves(s)
+
+    def count(self, n):
+        """A count, as the grammar allows it: an ordinal while it is small,
+        a magnitude bucket once it is not.
+
+        Note which way round that is. A page's row count is bucketed because
+        the figure itself can identify; a column count of 8 is the shape of
+        the file, and the model needs it.
+        """
+        try:
+            return self.G.ordinal(n)
+        except D.Unrepresentable:
+            return self.G.magnitude(n)
 
     def suspects(self, local_text):
         """Strings that crossed verbatim while a vault value wears the same
@@ -555,7 +753,7 @@ class Gateway:
             text = self.render(snap)
             out = []
             for i, line in enumerate(text.splitlines()):
-                for tok in self.vault.scan(line, allow=self.schema):
+                for tok in self.vault.scan(line, allow=self.schema | self.own_words):
                     out.append(f"line {i}: {tok} survives in: {line[:160]}")
             return "\n".join(out) or "no plaintext in the current render"
         if cmd == "__manifest":
@@ -628,10 +826,25 @@ class Gateway:
         if cmd == "export":
             return self.export(rest)
         if cmd == "files":
-            names = sorted(os.listdir(OUT_DIR))
-            return self.emit("local files (contents never leave this machine):\n" +
-                             "\n".join(f"  out/{n}  {bucket(os.path.getsize(os.path.join(OUT_DIR, n)))}"
-                                        for n in names))
+            # only the files this gateway created, named by its own counter.
+            # It used to list the directory, which started carrying names the
+            # gateway did not choose -- a harvest subdirectory was enough for
+            # the verifier to refuse the whole listing, correctly: `harvest` is
+            # a word nobody reviewed.
+            out = []
+            for n in sorted(os.listdir(OUT_DIR)):
+                p = os.path.join(OUT_DIR, n)
+                if not os.path.isfile(p) or n.startswith("."):
+                    continue
+                name, dot, ext = n.rpartition(".")
+                try:
+                    shown = self.G.filename(n).text()
+                except D.Unrepresentable:
+                    shown = (self.literal(name, "FILENAME").text()
+                             + (dot + ext if dot else ""))
+                out.append(f"  out/{shown}  {bucket(os.path.getsize(p))}")
+            return self.emit("local files (contents never leave this machine):\n"
+                             + "\n".join(out))
         if cmd == "audit":
             # the gateway's own telemetry is egress too: counts go through the
             # same magnitude buckets as an export summary, or the guard refuses
@@ -684,12 +897,33 @@ class Gateway:
         rows = list(csv.reader(io.StringIO(text)))
         self.local_log(f"exported {url} -> {path} ({len(rows)-1} data rows)")
         hdr = rows[0] if rows else []
-        return self.emit(
-            f"saved locally: out/{name}\n"
-            f"  size: {bucket(len(text))}\n"
-            f"  columns ({len(hdr)}): {' | '.join(hdr)}\n"
-            f"  data rows: {bucket(len(rows) - 1)}\n"
-            f"  (file contents were not read into this transcript)")
+        # The summary of a file is a document too, and this one taught the
+        # lesson twice. The CSV's own column names used to cross verbatim and
+        # unverified -- the guard caught that by refusing a summary whose
+        # headers were already pseudonyms elsewhere on the site. And the count
+        # was written as `columns (8):`, which is one word to a whitespace
+        # tokenizer and no word at all to the grammar; it is an ordinal now.
+        G = self.G
+        return self.emit(D.Doc([
+            G.line(G.word("saved"), " ", G.word("locally:"), " ",
+                   G.word("out/"), G.filename(name)),
+            # a size and a row count are bucketed, always: §3.7, metadata is
+            # egress, and "25 rows" on a small population identifies. Only the
+            # column count is an ordinal, because it is the file's shape. The
+            # typed grammar makes the leaf choice the whole decision -- which
+            # also means choosing Ordinal where policy wants Magnitude is the
+            # new shape of this mistake, and this line made it once already.
+            G.line("  ", G.word("size:"), " ", G.magnitude(len(text))),
+            G.line("  ", G.word("columns:"), " ", self.count(len(hdr))),
+            G.line("  ", G.word("cols:"), " ",
+                   D.Line(D.join(" | ", [self.header(h) for h in hdr]))),
+            G.line("  ", G.word("data"), " ", G.word("rows:"), " ",
+                   G.magnitude(max(0, len(rows) - 1))),
+            G.line("  ", G.word("(file"), " ", G.word("contents"), " ",
+                   G.word("were"), " ", G.word("not"), " ", G.word("read"), " ",
+                   G.word("into"), " ", G.word("this"), " ",
+                   G.word("transcript)")),
+        ]).text())
 
 
 def handle(gw, c, stop, local=False):
@@ -719,7 +953,14 @@ def handle(gw, c, stop, local=False):
                 with gw.lock:
                     out = gw.do(line)
         except Exception:
-            out = "error: " + traceback.format_exc(limit=2)[-400:]
+            # The traceback used to go to the model: absolute file paths, our
+            # own source lines, and the occasional value from a local variable.
+            # Only the verifier's whitelist stopped it, and it stopped the
+            # whole message, so the model also learned nothing about what went
+            # wrong. The detail belongs in the operator's log.
+            gw.local_log("COMMAND FAILED\n" + traceback.format_exc())
+            gw.led.append("command_failed", cmd=line.strip().split(" ")[0])
+            out = "error: the gateway could not complete that command"
         if not diag:
             # every byte that leaves for the model side, including errors and
             # refusals, goes through the guard and the verifier here
