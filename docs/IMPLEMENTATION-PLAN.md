@@ -12,9 +12,9 @@ encoder, the vault (pseudonyms, credentials, audit ledger), the verifier
 (independent whitelist, fails closed), and an allowlist proxy that is the
 page's only route off the machine. The outbound message is a typed document whose leaves
 validate themselves, so page text has no representation in it. Measured state:
-22/22 canary channels withheld, 5/5 controls asserted on a cold render, thirteen
+22/22 canary channels withheld, 5/5 controls asserted on a cold render, fourteen
 suites green, the blind harvest benchmark at 45/45 on a freshly seeded site,
-audit chain intact. Twenty-eight findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
+audit chain intact. Thirty findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
 (structure over discipline), §3.16 (the browser leaks too), §3.18 (a suite can
 pass without testing anything), §3.19 and §3.21 (a check must not
 source its reference data — by argument, file or default — from the thing it
@@ -774,6 +774,58 @@ sensitive is a description of its data.
 enough to enumerate. If it is, the digest is a lookup table and the mitigation
 is a key, not a longer hash.
 
+### 3.29 A rotation is a write, and the chain still has one writer
+
+The first version of `ainonymous rotate` moved the ledger file aside and
+started a new one. The vault was running at the time, kept its own idea of the
+sequence number, and appended to the new file from the old position — so the
+chain broke on the very next record, in the same shape as §3.17's original bug
+and for the same reason. **A hash chain has exactly one writer, and rotation is
+a write.** It goes through the vault now; the runbook says never `mv`.
+
+Rotation itself is designed so that it cannot become a place where records go
+missing. A rotated-into file opens with a `rotated` record naming the closed
+file's final MAC and sequence; `verify()` seeds from that record (safe, because
+its own MAC covers those fields), and `verify_series()` walks the whole history
+and checks each join. Dropping a record from the *oldest* file is then caught
+twice — by that file's own head and by the next file's join.
+
+**Implication:** every operational convenience that touches an append-only
+structure is an append to it. Rotation, compaction, archival and "just moving
+the old one aside" all belong to whoever owns the write.
+
+### 3.30 Writing the runbook found the gaps that code review did not
+
+`docs/RUNBOOK.md` is written for someone who has not read the source, and
+writing it surfaced three things no amount of staring at the code would have:
+
+- **A broken chain cannot be repaired**, and until I had to write the
+  paragraph I had not said so anywhere. Anything that recomputes the MACs is
+  indistinguishable from the tampering it would be covering up. The procedure
+  is therefore *archive, record why, start a new chain* — and an unexplained
+  new chain is itself suspicious, which is worth telling the operator.
+- **A verifier rejection is our bug, not an attack**, and the runbook has to
+  say so in those words, because the tempting fix — widening the vault's
+  approved set until the message goes through — destroys the exact control the
+  rejection is enforcing. The correct fixes are ordered by likelihood, and the
+  first is "add the word to the lexicon, deliberately, having read it".
+- **The two settings whose defaults are wrong** for any real deployment are
+  `detector_packs` (base alone means every local identifier is judged by an 8B
+  model on appearances, §3.22) and `k_anon`. A default that is wrong everywhere
+  except the demo belongs in the example file with a sentence about why, not in
+  a function signature.
+
+The last section of the runbook is what the system does **not** do, and it
+exists because every honest answer to "is this 100%?" is a list: the target
+application still has the data; pseudonymised is not anonymised and the key is
+on your machine; the classifier's measured residual is one string in
+forty-four; and an attacker with your uid defeats several controls that
+`posture.py` marks CONVENTIONAL for precisely that reason.
+
+**Implication:** write the operator's documentation before claiming a phase is
+done. It is a test of whether the system can be explained, and the parts that
+cannot be explained are usually the parts that are not finished.
+
 ## 4. Target architecture
 
 ```
@@ -1000,12 +1052,33 @@ rounding it up to a benchmark.
 the utility cost of strict mode is measured rather than reasoned about; and
 `PER_OCCURRENCE` has no measurement at all beyond "the cost is severe".
 
-### P5 — Productionisation
-Packaging, supervision, health checks, metrics, log rotation, incident runbook,
-upgrade path for detector/registry packs, and a documented re-identification
-procedure for the operator.
-**Exit:** a second person can deploy it against their own application from the
-README without reading the source.
+### P5 — Productionisation *(landed)*
+
+**Done.** A deployment is a file (`deployment.json`, from
+`deployment.example.json` whose every line explains the disclosure it decides),
+read by all four processes with the environment winning for one-off runs and
+each process recording what it loaded. One entry point, `./ainonymous`:
+`status`, `check` (exit 0 healthy / 1 degraded / 2 broken), `metrics`
+(Prometheus textfile, counters only), `posture`, `review`, `provision`,
+`rotate`, `whois`, `test`, and `run` — which issues a model-facing command
+inside the no-network namespace. Ledger rotation that keeps the whole history
+verifiable (§3.29). `ops/*.service` and `ops/*.timer` as user units:
+supervision with restart-on-failure, a five-minute health check that restarts
+only on *broken*, daily rotation. Audited re-identification (`whois`).
+`docs/RUNBOOK.md` for the operator, including what this system does not do.
+
+**Exit criterion.** A second person can deploy it from the README and the
+runbook without reading the source — which I cannot certify, because I am not
+a second person. What I can say is which parts are written down: the
+prerequisites and the start-up, the deployment file line by line, the eleven
+incident procedures, and the posture report that tells them which of this
+document's claims are true on their machine. The honest test is to watch
+someone do it.
+
+**Remaining.** Packaging as an installable artefact (this is a tree you clone
+and a venv you create); and the health check restarts the gateway without
+distinguishing *why* it broke, which is the right crude default and the wrong
+long-term answer.
 
 ---
 
@@ -1052,35 +1125,41 @@ README without reading the source.
 18. **A convention is not a boundary.** A `__` prefix, a method the code "does
     not call", a field the caller "always fills honestly" — each was a hole
     here (§3.14, §3.17, and the credential-policy inversion in P2).
-19. **The safest value of a knob must not be the one that disables the check.**
+19. **Write the operator's documentation before calling a phase done** (§3.30).
+    It is a test of whether the system can be explained, and what cannot be
+    explained is usually what is not finished.
+20. **Every operational convenience that touches an append-only structure is
+    an append to it** (§3.29): rotation, compaction and archival belong to
+    whoever owns the write.
+21. **The safest value of a knob must not be the one that disables the check.**
     `MAX_ORDINAL=0` meant "no ordinals" and read as "unlimited" (§3.27).
-20. **Ask whether a derived value's input space is enumerable** (§3.28). If it
+22. **Ask whether a derived value's input space is enumerable** (§3.28). If it
     is, a digest is a lookup table, and the fix is a key rather than a longer
     hash.
-21. **Say which controls the kernel enforces and which are promises** (§3.26),
+23. **Say which controls the kernel enforces and which are promises** (§3.26),
     per machine, with a tool. A property that depends on the filesystem, the
     packaging or the kernel's configuration is not a property of the code.
-22. **A control nobody can see is working is not working.** A detector
+24. **A control nobody can see is working is not working.** A detector
     shadowed by a broader one (§3.22), a pack that loads but never fires, a
     refusal that needs a restart (§3.24) — each reads as coverage from the
     outside. Assert the effect, in the configuration you deploy.
-23. **Measure the path the string actually takes** (§3.23), or you will fix
+25. **Measure the path the string actually takes** (§3.23), or you will fix
     the wrong component. And measure both error directions: over-redaction is
     how a control gets switched off.
-24. **Authority, not just the call, has to move.** Splitting a check into its
+26. **Authority, not just the call, has to move.** Splitting a check into its
     own process means nothing while its reference data still comes from the
     party being checked — by argument, by file, or by default (§3.19, §3.21).
-25. **Prefer unrepresentable to rejected.** A refused message means the bad
+27. **Prefer unrepresentable to rejected.** A refused message means the bad
     value existed and something caught it. Give the encoder no way to write it
     (§3.20) — and then watch the leaf choices, because that is where the same
     mistake goes to live.
-26. **Ask who supplies a check's reference data.** If it is the component
+28. **Ask who supplies a check's reference data.** If it is the component
     being checked, the check is a style guide (§3.19). And a control that
     no-ops when it crashes is absent exactly when it is needed: fail closed.
-27. **Every negative test needs a positive control.** "Nothing leaked" and
+29. **Every negative test needs a positive control.** "Nothing leaked" and
     "nothing ran" are indistinguishable without one, and the suite will report
     the second as the first (§3.18).
-28. **Trust no vendor flag you have not watched.** `--disable-features=
+30. **Trust no vendor flag you have not watched.** `--disable-features=
     PasswordLeakDetection` did not stop the password leak check; the proxy did
     (§3.16). Verify controls by observing the wire, not by reading the manual.
 
@@ -1192,7 +1271,14 @@ pseudonym changes, and to switching ordinals off and the k-anonymity floor on
 always on is not a mode. `strict_cost.py` walks one site in both modes against
 one classifier cache and reports the disclosure difference.
 
-### 7.13 Ledger integrity *(built)*
+### 7.13 Operations *(built)*
+`ops_test.py`: the deployment file is read and the environment overrides it, an
+unknown mode refuses to start, rotation keeps the whole history verifiable
+across three files, `check` exits 0 when healthy, `metrics` carries counters
+and no values, and a `whois` lookup leaves a ledger record while a credential
+is never returned.
+
+### 7.14 Ledger integrity *(built)*
 `ledger_test.py` rewrites, deletes, reorders, forges and truncates records and
 asserts each is caught, including the case that is only caught by an anchor kept
 off the machine. `gwl __ledger` reports the live chain's state; the vault is its
