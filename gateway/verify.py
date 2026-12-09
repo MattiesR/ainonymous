@@ -87,7 +87,10 @@ FILENAME = re.compile(r"^export-\d{1,6}\.csv$")
 # disclosure is explicit and tunable: anything larger must be a magnitude
 # bucket. On a small population a count can still identify -- a deployment
 # that cares sets MAX_ORDINAL=0 and reads [MAG_1e0] instead.
-MAX_ORDINAL = int(os.environ.get("MAX_ORDINAL", "99"))
+try:
+    from config import MAX_ORDINAL          # one default, shared (§3.21)
+except ImportError:                          # importable on its own for tests
+    MAX_ORDINAL = int(os.environ.get("MAX_ORDINAL", "99"))
 ORDINAL = re.compile(r"^\d{1,9}$")
 # words are split on whitespace and on the separators the encoder uses as
 # structure. Bracketed tokens are kept whole.

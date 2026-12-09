@@ -70,9 +70,6 @@ class VerifyClient:
     def stats(self):
         return self._call(op="stats") or {}
 
-    def set_origin(self, origin):
-        self._call(op="origin", origin=origin)
-
     def close(self):
         try: self._f.close()
         except Exception: pass

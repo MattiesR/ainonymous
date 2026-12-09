@@ -19,6 +19,11 @@ that most of those mistakes become impossible rather than caught:
                    answered with token names, never with the values. The egress
                    guard used to pull the whole secret list into the encoder to
                    ask this; now it asks here.
+  consider         the one decision about a page literal: may this exact
+                   string cross verbatim, or is it a pseudonym? The registry
+                   and the approved-literal file moved here (§3.21), because
+                   an approval written by the encoder is an approval granted by
+                   the party the whitelist constrains.
   fill             types a credential into a page element. The vault does it
                    itself, over its own DevTools connection, and reads the
                    element's name and id from the live page rather than being
@@ -40,10 +45,17 @@ ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from vault import Vault, TOKEN_RE           # noqa: E402
 from ledger import Ledger                   # noqa: E402
+from vocab import Registry                  # noqa: E402
+from detectors import regex_hits            # noqa: E402
+import config                               # noqa: E402
 
 SOCK = os.environ.get("VAULT_SOCK",
     os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "privacy-vault.sock"))
 VAULT_F = os.path.join(ROOT, "logs", "vault.json")
+SCHEMA_F = os.environ.get("SCHEMA_PATH", os.path.join(ROOT, "logs", "schema.json"))
+VOCAB_F = os.environ.get("VOCAB_PATH", os.path.join(ROOT, "logs", "vocabulary.json"))
+PENDING_F = os.environ.get("PENDING_PATH",
+                           os.path.join(ROOT, "logs", "schema-pending.json"))
 # overridable, because a test that writes into the operator's live ledger adds
 # a second writer to a chain that permits exactly one -- which is how this was
 # noticed: the suite broke the running session's chain
@@ -52,13 +64,27 @@ SECRET_RE = __import__("re").compile(r"\[SECRET_[A-Z0-9_]+\]")
 
 
 class VaultService:
-    def __init__(self, path=VAULT_F, ledger=None, attach=None):
+    def __init__(self, path=VAULT_F, ledger=None, attach=None,
+                 schema_path=SCHEMA_F, vocab_path=VOCAB_F,
+                 pending_path=PENDING_F):
         self.v = Vault(path)
+        # the approval authority lives here, with the key
+        self.schema_path = schema_path
+        self.schema = set(json.load(open(schema_path))
+                          if os.path.exists(schema_path) else [])
+        self.registry = Registry(vocab_path, pending_path)
         self.led = ledger
         self.attach = attach          # callable -> a CDP driver, or None
         self._br = None
         self.policy = {}
-        self.origin = os.environ.get("TARGET_ORIGIN", "")
+        # from this process's own configuration, never from the caller. An
+        # earlier version took it over the socket, which meant the encoder
+        # could move the origin -- and the origin decides both which words are
+        # structure and where a credential may be typed.
+        self.origin = config.ORIGIN
+        host = self.origin.split("://")[-1]
+        if host:
+            self.schema |= {host, host.split(":")[0]} | set(host.split(":")[1:])
         self.lock = threading.Lock()
 
     # ---------- the credential path ----------
@@ -108,7 +134,9 @@ class VaultService:
         why = ""
         if pol is not None:
             origins = pol.get("origins") or []
-            if origins and self.origin not in origins:
+            if not self.origin:
+                why = f"{token} has no configured origin to be permitted on"
+            elif origins and self.origin not in origins:
                 why = f"{token} is not permitted on this origin"
             fields = pol.get("fields") or []
             if not why and fields:
@@ -140,6 +168,47 @@ class VaultService:
                             value_digest=self.led.digest(real))
         return {"ok": True, "why": ""}
 
+    # ---------- the approval authority ----------
+    def consider(self, text, kind, context=None):
+        """May this page literal cross verbatim? If not, here is its pseudonym.
+
+        One call, one decision, and the decision is made here. Before this the
+        encoder held the registry: it asked the registry, wrote the approved
+        word into schema.json, and the verifier read that file. So the set of
+        words allowed to cross was, in the end, whatever the encoder had
+        written down -- and the encoder is the component the whitelist exists
+        to constrain (§3.19). Approval needs to sit with the key.
+
+        Returning the pseudonym in the same answer is not a convenience: a
+        caller that got only "no" would have to mint the token in a second
+        call, and nothing would stop it from simply printing the literal
+        instead.
+        """
+        s = (text or "").strip()
+        if not s:
+            return {"approved": True, "text": "", "token": None}
+        if s in self.schema:
+            return {"approved": True, "text": s, "token": None}
+        if self.registry.consider(s, lambda x: bool(regex_hits(x)),
+                                  context=context):
+            self.schema.add(s)
+            self._save_schema()
+            if self.led:
+                self.led.append("literal_approved", kind=kind,
+                                chars=len(s), value_digest=self.led.digest(s))
+            return {"approved": True, "text": s, "token": None}
+        tok = self.v.token_for(kind, s)
+        if self.led:
+            self.led.append("mint", token=tok, kind=kind,
+                            value_digest=self.led.digest(s))
+        return {"approved": False, "text": tok, "token": tok}
+
+    def _save_schema(self):
+        tmp = self.schema_path + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(sorted(self.schema), f, indent=1)
+        os.replace(tmp, self.schema_path)
+
     # ---------- the pseudonym path ----------
     def handle(self, req):
         op = req.get("op")
@@ -156,6 +225,14 @@ class VaultService:
             return {"kind": v.kind_of(req["real"])}
         if op == "shapes":
             return {"shapes": {k: list(x) for k, x in v.shapes().items()}}
+        if op == "consider":
+            return self.consider(req["text"], req.get("kind") or "LITERAL",
+                                 req.get("context"))
+        if op == "approved":
+            return {"words": sorted(self.schema | self.registry.approved)}
+        if op == "registry":
+            return {"approved": len(self.registry.approved),
+                    "pending": len(self.registry.pending)}
         if op == "signatures":
             return {"signatures": {k: list(x) for k, x in v.signatures().items()}}
         if op == "substitute":
@@ -192,9 +269,6 @@ class VaultService:
             return self.load_secrets(req.get("secrets"))
         if op == "fill":
             return self.fill(req["ref"], req["token"])
-        if op == "origin":
-            self.origin = req["origin"]
-            return {"ok": True}
         if op == "record":
             # The vault owns the ledger, for two reasons. A hash chain has
             # exactly one writer -- two processes appending to one file each
@@ -231,13 +305,15 @@ def serve(service=None, sock=SOCK):
     if uid:
         try:
             os.setgid(int(uid)); os.setuid(int(uid))
-            led.append("vault_started", mode="dropped_privilege", uid=os.getuid())
+            led.append("vault_started", mode="dropped_privilege",
+                       uid=os.getuid(), **config.summary())
         except (PermissionError, OSError) as e:
             # fail loudly: a claimed boundary that is not in force is the worst
             # of the three outcomes
             raise SystemExit(f"VAULT_UID={uid} requested but could not be adopted: {e}")
     else:
-        led.append("vault_started", mode="same_user", uid=os.getuid())
+        led.append("vault_started", mode="same_user", uid=os.getuid(),
+                   **config.summary())
     if os.path.exists(sock):
         os.unlink(sock)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

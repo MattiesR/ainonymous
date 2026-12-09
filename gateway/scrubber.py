@@ -23,30 +23,9 @@ OLLAMA = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
 MODEL  = os.environ.get("SCRUB_MODEL", "qwen3:8b")
 
 # ---------- stage 1: deterministic detectors ----------
-DETECTORS = [
-    ("EMAIL",   re.compile(r"[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}")),
-    ("IBAN",    re.compile(r"\b[A-Z]{2}\d{2}(?:[ ]?\d{4}){2,5}\b")),
-
-    ("MONEY",   re.compile(r"(?:EUR|USD|GBP|€|\$|£)\s?\d[\d.,]*|\b\d[\d.,]*\s?(?:EUR|USD|GBP|€)\b")),
-    ("ACCTID",  re.compile(r"\b[A-Z]{2,5}-\d{3,}\b")),
-    ("DATE",    re.compile(r"\b\d{4}-\d{2}-\d{2}\b")),
-    ("PHONE",   re.compile(r"(?:\+\d{1,3}[\s.-]?)?(?:\(?\d{2,4}\)?[\s.-]?){2,4}\d{2,4}")),
-    ("NUMBER",  re.compile(r"\b\d{3,}\b")),
-]
-
-def regex_hits(text):
-    out = []
-    for kind, rx in DETECTORS:
-        for m in rx.finditer(text):
-            if m.group(0).strip():
-                out.append((m.start(), m.end(), kind, m.group(0)))
-    # keep leftmost-longest, drop overlaps
-    out.sort(key=lambda t: (t[0], -(t[1] - t[0])))
-    kept, end = [], -1
-    for s, e, k, v in out:
-        if s >= end:
-            kept.append((s, e, k, v)); end = e
-    return kept
+# in gateway/detectors.py, because the vault process needs them without the
+# classifier that follows
+from detectors import DETECTORS, regex_hits   # noqa: E402,F401
 
 # ---------- stage 2: local LLM classifier ----------
 SYS = """You are a privacy filter running on a private machine. You classify ONE short

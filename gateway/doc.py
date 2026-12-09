@@ -18,7 +18,7 @@ and each leaf validates itself at construction:
     Pseudonym  [PERSON_004]        minted by the vault; shape-checked here
     Magnitude  [MAG_1e4]           a bucket, never a figure
     Ordinal    3                   a small integer, bounded by MAX_ORDINAL
-    Literal    case_id             a page literal the registry approved
+    Literal    case_id             a page literal the VAULT approved
     Enum       type=password       a value from a closed external vocabulary
     Prose      <<Sign in>>         page-authored text, marked and capped
     Origin     http://host:port    the configured target, known to both sides
@@ -182,11 +182,15 @@ class Grammar:
     may confirm a token. Neither can hand the document a free-form value.
     """
 
-    def __init__(self, lexicon=(), origin="", approved=None, mint=None,
+    def __init__(self, lexicon=(), origin="", decide=None, mint=None,
                  max_prose_run=0, max_ordinal=99, hint=None):
         self.lexicon = set(lexicon)
         self.origin = origin
-        self._approved = approved or (lambda s: False)
+        # `decide` answers the only question that can turn a page string into
+        # text: it returns (text, approved) and it is not implemented here.
+        # The vault implements it, because approval belongs with the key
+        # (§3.21). A grammar with no decider approves nothing.
+        self._decide = decide or (lambda s, kind: (None, False))
         self._mint = mint or (lambda s, kind: None)
         self.max_prose_run = max_prose_run
         self.max_ordinal = max_ordinal
@@ -238,13 +242,15 @@ class Grammar:
         s = (s or "").strip()
         if not s:
             return Leaf("")
-        if self._approved(s):
+        text, approved = self._decide(s, kind)
+        if approved:
+            if text != s:
+                raise Unrepresentable("the approval was for a different string")
             return Leaf(s)
-        tok = self._mint(s, kind)
-        if tok is None:
+        if text is None:
             raise Unrepresentable(f"no leaf for an unapproved literal of "
                                   f"{len(s)} chars")
-        return self.pseudonym(tok)
+        return self.pseudonym(text)
 
     def prose(self, s, kind="PROSE"):
         """Page-authored text crossing verbatim: marked, counted, capped.

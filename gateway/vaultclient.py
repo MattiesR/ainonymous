@@ -78,6 +78,21 @@ class VaultClient:
     def known(self, real):
         return self.call("known", real=real)["token"]
 
+    def consider(self, text, kind="LITERAL", context=None):
+        """The vault's decision about one page literal.
+
+        Returns (text_to_use, approved). There is no "approve this" op: the
+        encoder can ask about a string and nothing else.
+        """
+        r = self.call("consider", text=text, kind=kind, context=context)
+        return (r["text"], r["approved"])
+
+    def approved(self):
+        return set(self.call("approved")["words"])
+
+    def registry_counts(self):
+        return self.call("registry")
+
     def kind_of(self, real):
         return self.call("kind_of", real=real)["kind"]
 
@@ -108,9 +123,6 @@ class VaultClient:
 
     def load_secrets(self, secrets):
         return self.call("load_secrets", secrets=secrets)["tokens"]
-
-    def set_origin(self, origin):
-        return self.call("origin", origin=origin)
 
     def fill_secret(self, ref, token):
         r = self.call("fill", ref=ref, token=token)

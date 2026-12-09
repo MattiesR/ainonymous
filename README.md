@@ -405,6 +405,8 @@ These are the things that would need work before this guards real data.
 | `gateway/verifyd.py` | that check as its own process; sources its own whitelist |
 | `gateway/verifyclient.py` | the encoder's side of it: ask, obey, fail closed |
 | `gateway/vocab.py` | the registry: which page literals may cross, and when |
+| `gateway/detectors.py` | the deterministic half of the scrubber, usable without a model |
+| `gateway/config.py` | the settings all four processes must agree on |
 | `gateway/egressd.py` | the page's network: one allowed destination, the rest refused |
 | `gateway/ledger.py` | hash-chained append-only audit log, written only by the vault |
 | `gateway/gw.py` | the daemon, the command surface, the egress guard |
@@ -420,6 +422,7 @@ These are the things that would need work before this guards real data.
 | `egress_test.py` | four exfiltration routes, with a control run that must succeed |
 | `verifyd_test.py` | the verifier refuses, cannot be widened by its caller, fails closed |
 | `doc_test.py` | no leaf accepts page text as text; a line takes nothing else |
+| `registry_test.py` | the encoder has no op that widens the whitelist |
 | `compare.py` | builds `report.html`: real value / verdict / what the model saw |
 | `logs/decisions.jsonl` | every classifier verdict with plaintext; local only |
 | `viewer.py` | split-screen operator view on 127.0.0.1:8712; local only |

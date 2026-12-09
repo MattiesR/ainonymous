@@ -16,21 +16,28 @@ So this process:
 
 * owns `verify()` and returns either the approved payload or a refusal. The
   gateway does not get the payload back and then decide; it gets the answer;
-* sources the whitelist itself. Pseudonyms come from the vault over the vault's
-  own socket; approved literals are read from the registry and schema files on
-  disk. The caller passes the candidate message and nothing else -- there is no
-  parameter with which to say "also allow these words";
+* sources the whitelist itself, from the vault: pseudonyms and approved
+  literals both, over the vault's own socket. The caller passes the candidate
+  message and nothing else -- there is no parameter with which to say "also
+  allow these words";
 * records its own verdicts in the audit ledger, through the vault that owns it,
   so a verdict cannot be omitted by the process being judged;
 * fails closed. If this process is unreachable, the client refuses to emit. A
-  verifier that is optional when it crashes is optional.
+  verifier that is optional when it crashes is optional;
+* takes the target origin from its own configuration. It used to accept it over
+  the socket from the encoder, and the origin is part of the whitelist -- the
+  one word that crosses verbatim by definition.
 
-What remains out of reach without more moving: the registry *approves* literals
-in the encoder, and this process reads the result. A compromised encoder could
-write words into logs/schema.json. Reading from disk rather than from the
-caller removes the in-band version of that attack (and the whole class of
-bookkeeping bugs, which is what actually bites us); closing it properly means
-moving the registry behind the vault, which is noted in the plan.
+The first version of this read the approved literals from logs/schema.json,
+which the encoder wrote -- so the whitelist was still, at one remove, whatever
+the encoder had written down. The registry moved into the vault (§3.21) and
+this asks the vault instead. Nothing on the model-facing side of the boundary
+can now widen the set of words that may cross: not in band, not through a
+file.
+
+If the vault cannot be reached there is no whitelist, so every message is
+refused. That is the correct failure: a verifier with an empty whitelist is
+useless, and a verifier with an unverified one is worse.
 """
 import json, os, socket, sys, threading, traceback
 
@@ -38,6 +45,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
 from verify import verify, LEXICON          # noqa: E402
+import config                               # noqa: E402
 
 SOCK = os.environ.get("VERIFY_SOCK",
     os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "privacy-verify.sock"))
@@ -45,9 +53,9 @@ VAULT_SOCK = os.environ.get("VAULT_SOCK",
     os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "privacy-vault.sock"))
 SCHEMA_F = os.environ.get("SCHEMA_PATH", os.path.join(ROOT, "logs", "schema.json"))
 VOCAB_F = os.environ.get("VOCAB_PATH", os.path.join(ROOT, "logs", "vocabulary.json"))
-ORIGIN = os.environ.get("TARGET_ORIGIN", "http://127.0.0.1:8711")
-MAX_PROSE_RUN = int(os.environ.get("MAX_PROSE_RUN", "8"))
-MAX_PROSE_WORDS = int(os.environ.get("MAX_PROSE_WORDS", "0"))
+ORIGIN = config.ORIGIN
+MAX_PROSE_RUN = config.MAX_PROSE_RUN
+MAX_PROSE_WORDS = config.MAX_PROSE_WORDS
 
 REFUSAL = ("!! VERIFIER REJECTED -- the message contained words of unknown "
            "provenance, so none of it was sent.")
@@ -64,27 +72,19 @@ class Verifier:
 
     # ---------- the whitelist, sourced here ----------
     def approved(self):
-        """Literals a human-reviewed registry let through, read from disk.
+        """Literals the vault's registry let through. Asked every time.
 
-        Cached on mtime: a render can approve a literal mid-page, and the next
-        line of the same message must be checkable against it.
+        A render can approve a literal halfway through a page, and the next
+        line of the same message has to be checkable against it -- so this is
+        not cached beyond the call. It is a local socket; correctness is worth
+        more than the microseconds.
         """
-        stamp = tuple(os.path.getmtime(f) if os.path.exists(f) else 0
-                      for f in (SCHEMA_F, VOCAB_F))
-        if stamp == self._disk[0]:
-            return self._disk[1]
-        out = set()
-        for f in (SCHEMA_F, VOCAB_F):
-            if not os.path.exists(f):
-                continue
-            try:
-                d = json.load(open(f))
-            except Exception:
-                continue
-            if isinstance(d, list):
-                out |= {x for x in d if isinstance(x, str)}
-        self._disk = (stamp, out)
-        return out
+        if self.vault is None:
+            return set()
+        try:
+            return self.vault.approved()
+        except Exception:
+            return set()
 
     def tokens(self):
         if self.vault is None:
@@ -126,9 +126,6 @@ class Verifier:
         op = req.get("op")
         if op == "check":
             return self.check(req.get("payload") or "")
-        if op == "origin":
-            self.origin = req["origin"]
-            return {"ok": True}
         if op == "lexicon":
             # the guard asks for this: a word that is part of the gateway's own
             # reviewed voice cannot be treated as a page disclosure, and one
@@ -154,6 +151,13 @@ def serve(sock=SOCK):
     except Exception:
         print("verifier: no vault to ask for pseudonyms", file=sys.stderr, flush=True)
     v = Verifier(vault=vault)
+    if vault is not None:
+        # every process records the configuration it loaded: a disagreement
+        # about the origin is otherwise invisible and expensive (§3.21)
+        try:
+            vault.record("verifier_started", **config.summary())
+        except Exception:
+            pass
     if os.path.exists(sock):
         os.unlink(sock)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)

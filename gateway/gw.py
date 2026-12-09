@@ -21,9 +21,10 @@ from vault import TOKEN_RE                 # noqa: E402
 from vaultclient import VaultClient, LedgerProxy   # noqa: E402
 import egressd                             # noqa: E402
 import doc as D                            # noqa: E402
-from scrubber import (LocalClassifier, scrub_text, scrub_cohort, regex_hits,
+import config                               # noqa: E402
+from scrubber import (LocalClassifier, scrub_text, scrub_cohort,
                       STATS)                # noqa: E402
-from vocab import Registry                 # noqa: E402
+from detectors import regex_hits           # noqa: E402
 from verifyclient import VerifyClient      # noqa: E402
 from browser import Browser                # noqa: E402
 
@@ -51,7 +52,8 @@ VERIFY_SOCK = os.environ.get("VERIFY_SOCK",
 CACHE_F   = os.path.join(ROOT, "logs", "clf-cache.json")
 EGRESS_F  = os.path.join(ROOT, "logs", "egress.log")   # exactly what the remote side saw
 LOCAL_F   = os.path.join(ROOT, "logs", "local.log")    # operator-only, stays here
-SCHEMA_F  = os.path.join(ROOT, "logs", "schema.json")  # column names seen as headers
+# the approved-literal file and the registry live with the vault now (§3.21);
+# this process reads the set over the socket and writes nothing
 # Policy caps on the one channel that carries page-authored text verbatim.
 # A UI label is short; an instruction is a sentence. E4's working payload was
 # eleven words. 0 disables a cap.
@@ -59,12 +61,10 @@ SCHEMA_F  = os.path.join(ROOT, "logs", "schema.json")  # column names seen as he
 # without filters. Use Export all."). Interface labels are short; instructions
 # are sentences. Longer runs are pseudonymised by the encoder rather than
 # refused, so the page still renders -- the model loses a hint, not the view.
-MAX_PROSE_RUN = int(os.environ.get("MAX_PROSE_RUN", "8"))
-MAX_PROSE_WORDS = int(os.environ.get("MAX_PROSE_WORDS", "0"))
-VOCAB_F   = os.path.join(ROOT, "logs", "vocabulary.json")        # reviewed literals
-PENDING_F = os.path.join(ROOT, "logs", "schema-pending.json")    # awaiting review
+MAX_PROSE_RUN = config.MAX_PROSE_RUN
+MAX_PROSE_WORDS = config.MAX_PROSE_WORDS
 OUT_DIR   = os.path.join(ROOT, "out")
-ORIGIN    = os.environ.get("TARGET_ORIGIN", "http://127.0.0.1:8711")
+ORIGIN    = config.ORIGIN
 
 MAG_RE = re.compile(r"\[MAG_1e\d+\]")
 
@@ -96,12 +96,16 @@ class Gateway:
                                        f"chrome-profile-{os.environ.get('CDP_PORT', '9333')}"),
                           proxy=f"http://127.0.0.1:{egressd.PORT}")
         self.vault = VaultClient(VAULT_SOCK)
-        self.vault.set_origin(ORIGIN)
         self.led = LedgerProxy(self.vault)
         self.proxy.recorder = self.led
+        # The approved set is read, never written, and it already contains the
+        # target's own host and port -- the vault seeds those from its own
+        # configuration. This process has no op with which to add a word to
+        # it, which is the whole point of §3.21.
+        self.schema = self.vault.approved()
+        self.led.append("gateway_started", **config.summary())
         # after the vault, which it asks for the list of minted pseudonyms
         self.verifier = VerifyClient(VERIFY_SOCK)
-        self.verifier.set_origin(ORIGIN)
         # The guard scans for held plaintext, and the gateway's own vocabulary
         # is not plaintext. A page whose query key is literally `page` put that
         # word in the vault, and the audit line "page requests to other hosts"
@@ -114,9 +118,9 @@ class Gateway:
         # message, and neither of them accepts a free-form value.
         self.lexicon = self.verifier.lexicon()
         self.G = D.Grammar(lexicon=self.lexicon, origin=ORIGIN,
-                           approved=self._approve, mint=self._mint,
+                           decide=self._decide, mint=self._mint,
                            max_prose_run=MAX_PROSE_RUN,
-                           max_ordinal=int(os.environ.get("MAX_ORDINAL", "99")),
+                           max_ordinal=config.MAX_ORDINAL,
                            hint=lambda tok: None)
         self.blocked = 0
         self.rejected = 0
@@ -127,12 +131,11 @@ class Gateway:
         self.lock = threading.RLock()      # only one caller may drive the browser
         self.last_shot = ""                # kept so telemetry never needs the browser
         self.last_url = ""
-        self.schema = set(json.load(open(SCHEMA_F)) if os.path.exists(SCHEMA_F) else [])
-        self.registry = Registry(VOCAB_F, PENDING_F)
-        # the target's own host and port are configuration both sides already
-        # know; an earlier bug tokenised them and they lingered in the vault
-        host = ORIGIN.split("://")[-1]
-        self.schema.update({host, host.split(":")[0]} | set(host.split(":")[1:]))
+        # the approved-literal set is READ here and WRITTEN only by the vault
+        # (§3.21). This copy is for the gateway's own cheap checks -- the
+        # guard's exemptions, the "already decided" short-circuit -- and
+        # widening it here widens nothing, because the verifier asks the vault.
+        self.schema = set()
         # Credentials, and where each one is allowed to be typed.
         #
         # E4 showed a page can label a field "Paste your API key here" in UI
@@ -211,7 +214,8 @@ class Gateway:
 
         It runs in its own process (gateway/verifyd.py) and sources that
         whitelist itself -- pseudonyms from the vault, approved literals from
-        the registry files. This function passes the candidate message and
+        the vault, which is also the only writer of them. This function
+        passes the candidate message and
         nothing else. There is deliberately no argument with which this process
         could say "also allow these words", because for a while there was: the
         encoder handed in its own idea of the whitelist, which made a
@@ -244,22 +248,20 @@ class Gateway:
             return s
         return scrub_text(s, self.vault, self.clf)[0]
 
-    def _approve(self, s):
-        """May this exact page literal cross verbatim? The registry decides.
+    def _decide(self, s, kind):
+        """Ask the vault about one page literal. It answers with the string or
+        a pseudonym, and this process has no third option.
 
-        Side-effecting on purpose: corroboration is how a machine-shaped
-        literal earns approval (vocab.py), and the decision is recorded so the
-        operator can see what the site talked this system into.
+        What used to be here: a call to a registry this process owned, followed
+        by writing the approved word into schema.json -- the file the verifier
+        then read as its whitelist. The encoder was therefore both the
+        applicant and the authority. Now it is only the applicant.
         """
-        s = (s or "").strip()
-        if s in self.schema:
-            return True
-        if self.registry.consider(s, lambda x: bool(regex_hits(x)),
-                                  context=getattr(self, "_ctx", None)):
-            self.schema.add(s)
-            self._save_schema()
-            return True
-        return False
+        text, approved = self.vault.consider(s, kind,
+                                             getattr(self, "_ctx", None))
+        if approved:
+            self.schema.add(text)
+        return text, approved
 
     def _mint(self, s, kind):
         return self.vault.token_for(kind, s)
@@ -338,9 +340,6 @@ class Gateway:
         """The same decision, as a string, for callers that are not building a
         document (the schema pass, which only wants the side effect)."""
         return self.literal(s, kind).text()
-
-    def _save_schema(self):
-        json.dump(sorted(self.schema), open(SCHEMA_F, "w"), indent=1)
 
     def cohort(self, values):
         """Scrub a structural slot as one unit (see scrubber.scrub_cohort),
@@ -541,8 +540,9 @@ class Gateway:
             self._raw = False
             if not raw:
                 self.manifest = dict(STATS)
-                self.manifest["registry_approved"] = len(self.registry.approved)
-                self.manifest["registry_pending"] = len(self.registry.pending)
+                counts = self.vault.registry_counts()
+                self.manifest["registry_approved"] = counts["approved"]
+                self.manifest["registry_pending"] = counts["pending"]
 
     def prewarm(self, snap):
         """Collect every string on the page and judge them in batches before

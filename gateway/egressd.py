@@ -36,7 +36,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
 PORT = int(os.environ.get("EGRESS_PORT", "8721"))
-ORIGIN = os.environ.get("TARGET_ORIGIN", "http://127.0.0.1:8711")
+sys.path.insert(0, HERE)
+import config                                   # noqa: E402
+
+ORIGIN = config.ORIGIN
 # extra destinations the operator has decided are part of the application
 # (a CDN the app cannot work without); empty by default, on purpose
 EXTRA = [x.strip() for x in os.environ.get("EGRESS_ALLOW", "").split(",") if x.strip()]

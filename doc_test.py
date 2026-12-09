@@ -34,10 +34,21 @@ def mint(s, kind):
     return minted[(kind, s)]
 
 
+def decide(s, kind):
+    """Stands in for the vault's one decision: the literal, or a pseudonym.
+
+    Note what the real one is: another process, which owns the registry and
+    the key (§3.21). The grammar cannot approve anything by itself, and a
+    grammar built without a decider approves nothing at all.
+    """
+    if s in {"case_id", "region"}:
+        return s, True
+    return mint(s, kind), False
+
+
 G = D.Grammar(lexicon={"url:", "title:", "cols:", "rows", "more", "(hidden)"},
               origin="http://127.0.0.1:8711",
-              approved=lambda s: s in {"case_id", "region"},
-              mint=mint, max_prose_run=8, max_ordinal=99)
+              decide=decide, mint=mint, max_prose_run=8, max_ordinal=99)
 
 fails = 0
 
@@ -48,7 +59,26 @@ def check(name, cond, note=""):
     print(f"  {'PASS' if cond else 'FAIL'}  {name:52s} {note}")
 
 
-print("no factory accepts page text as text")
+# a grammar with no decider: the default must be "no leaf for this"
+bare = D.Grammar(lexicon={"url:"}, origin="http://127.0.0.1:8711")
+try:
+    bare.literal("Ingrid Vandenberghe")
+    print("  FAIL  a grammar with no decider approves nothing")
+    fails += 1
+except D.Unrepresentable:
+    print("  PASS  a grammar with no decider approves nothing")
+
+# and a decider that answers about a different string than it was asked about
+mischief = D.Grammar(lexicon={"url:"}, origin="x",
+                     decide=lambda s, k: ("case_id", True))
+try:
+    mischief.literal("Ingrid Vandenberghe")
+    print("  FAIL  an approval must be for the string that was asked about")
+    fails += 1
+except D.Unrepresentable:
+    print("  PASS  an approval must be for the string that was asked about")
+
+print("\nno factory accepts page text as text")
 for fname in ("word", "ref", "role", "pseudonym", "magnitude", "ordinal",
               "literal", "prose", "filename"):
     f = getattr(G, fname)
