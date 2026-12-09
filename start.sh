@@ -9,8 +9,13 @@
 #                          (both started by the gateway; ./gwl is the operator side)
 #   viewer 127.0.0.1:8712  text split screen (optional second view)
 #
-#   --warm   keep the classifier cache (fast, but revisits are pre-judged)
+#   --warm   keep the classifier cache (fast, but revisits are pre-judged).
+#            ./provision.py --crawl fills that cache once per deployment.
 #   default  cold cache: the local model judges every string as you explore
+#
+#   GW_MODE=strict  re-pseudonymise every value on every snapshot, so nothing
+#                   links across pages; no ordinals; k-anonymity floor on
+#                   counts. See docs/IMPLEMENTATION-PLAN.md §3.27.
 cd "$(dirname "$0")"
 PY=./.venv/bin/python
 [ -x "$PY" ] || { echo "no venv yet -- run ./setup.sh first"; exit 1; }

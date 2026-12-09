@@ -70,7 +70,8 @@ class VaultService:
     def __init__(self, path=VAULT_F, ledger=None, attach=None,
                  schema_path=SCHEMA_F, vocab_path=VOCAB_F,
                  pending_path=PENDING_F):
-        self.v = Vault(path)
+        self.v = Vault(path, strict=config.STRICT,
+                       per_occurrence=config.PER_OCCURRENCE)
         # the approval authority lives here, with the key
         self.schema_path = schema_path
         self.schema = set(json.load(open(schema_path))
@@ -255,6 +256,12 @@ class VaultService:
         if op == "registry":
             return {"approved": len(self.registry.approved),
                     "pending": len(self.registry.pending)}
+        if op == "new_epoch":
+            # one snapshot, one set of pseudonyms. A no-op in relaxed mode,
+            # where a value keeps its token for the session.
+            return {"epoch": self.v.new_epoch()}
+        if op == "held":
+            return {"held": self.v.held(req["real"])}
         if op == "signatures":
             return {"signatures": {k: list(x) for k, x in v.signatures().items()}}
         if op == "substitute":
@@ -327,14 +334,17 @@ def serve(service=None, sock=SOCK):
     if uid:
         try:
             os.setgid(int(uid)); os.setuid(int(uid))
-            led.append("vault_started", mode="dropped_privilege",
+            led.append("vault_started", privilege="dropped",
                        uid=os.getuid(), **config.summary())
         except (PermissionError, OSError) as e:
             # fail loudly: a claimed boundary that is not in force is the worst
             # of the three outcomes
             raise SystemExit(f"VAULT_UID={uid} requested but could not be adopted: {e}")
     else:
-        led.append("vault_started", mode="same_user", uid=os.getuid(),
+        # `privilege`, not `mode`: the disclosure mode is part of the shared
+        # configuration this record carries, and two different "mode"s in one
+        # audit record is how a record says nothing clearly
+        led.append("vault_started", privilege="same_user", uid=os.getuid(),
                    **config.summary())
     if os.path.exists(sock):
         os.unlink(sock)

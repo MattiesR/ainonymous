@@ -17,3 +17,5 @@ __pycache__/
 logs/vocabulary.json
 logs/schema-pending.json
 experiments/exfil-received.json
+provision/*.json
+logs/strict-cost.json

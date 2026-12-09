@@ -40,7 +40,10 @@ class where this file is itself wrong.
 import re
 
 TOKEN = re.compile(r"^\[(?:SECRET_[A-Z0-9_]+|[A-Z][A-Z0-9_]{1,24}_\d{3,})\]$")
-MAG = re.compile(r"^\[MAG_1e\d+\]$")
+# [FEW] is the k-anonymity floor: a population too small to describe with a
+# figure at all. "[MAG_1e0] rows" on a page of exceptions says "between one and
+# nine people", and on a small site that can be enough to identify them.
+MAG = re.compile(r"^(?:\[MAG_1e\d+\]|\[FEW\])$")
 REF = re.compile(r"^e\d+$")
 HINT = re.compile(r"^~\d+d$")
 
@@ -142,8 +145,13 @@ class Pseudonym(Leaf):
 
 
 class Magnitude(Leaf):
-    def __init__(self, n):
-        s = n if isinstance(n, str) else "[MAG_1e%d]" % max(0, len(str(int(n))) - 1)
+    def __init__(self, n, k_anon=0):
+        if isinstance(n, str):
+            s = n
+        elif k_anon and int(n) < int(k_anon):
+            s = "[FEW]"
+        else:
+            s = "[MAG_1e%d]" % max(0, len(str(int(n))) - 1)
         if not MAG.match(s):
             raise Unrepresentable(f"{s!r} is not a magnitude bucket")
         super().__init__(s)
@@ -183,7 +191,7 @@ class Grammar:
     """
 
     def __init__(self, lexicon=(), origin="", decide=None, mint=None,
-                 max_prose_run=0, max_ordinal=99, hint=None):
+                 max_prose_run=0, max_ordinal=99, hint=None, k_anon=0):
         self.lexicon = set(lexicon)
         self.origin = origin
         # `decide` answers the only question that can turn a page string into
@@ -194,6 +202,7 @@ class Grammar:
         self._mint = mint or (lambda s, kind: None)
         self.max_prose_run = max_prose_run
         self.max_ordinal = max_ordinal
+        self.k_anon = k_anon
         self._hint = hint or (lambda tok: None)
         self.prose_runs = []
 
@@ -219,7 +228,7 @@ class Grammar:
         return Pseudonym(s, hint if hint is not None else self._hint(s))
 
     def magnitude(self, n):
-        return Magnitude(n)
+        return Magnitude(n, k_anon=self.k_anon)
 
     def filename(self, s):
         return Filename(s)
@@ -228,9 +237,16 @@ class Grammar:
         s = str(n).strip()
         if not s.isdigit():
             raise Unrepresentable(f"{s!r} is not an ordinal")
-        if self.max_ordinal and int(s) > self.max_ordinal:
+        # Zero means NONE, not unlimited. It read as unlimited here, because
+        # `self.max_ordinal and ...` short-circuits on 0 -- so the documented
+        # way to switch this disclosure off (MAX_ORDINAL=0, and it is what
+        # strict mode sets) switched it fully on. The verifier would then have
+        # refused the message, so the failure was closed rather than leaky,
+        # but the view was lost and the cause would have been baffling.
+        if self.max_ordinal <= 0 or int(s) > self.max_ordinal:
             raise Unrepresentable(
-                f"{s} exceeds max_ordinal={self.max_ordinal}; use a magnitude")
+                f"{s} is not within max_ordinal={self.max_ordinal}; "
+                f"use a magnitude")
         return Leaf(s)
 
     def literal(self, s, kind="LITERAL"):

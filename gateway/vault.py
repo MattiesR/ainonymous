@@ -36,29 +36,67 @@ def shape(s):
 
 
 class Vault:
-    def __init__(self, path):
+    """The pseudonym map, optionally re-randomised per snapshot.
+
+    In relaxed mode a value keeps one pseudonym for the session, and the
+    forward key is (kind, real). In strict mode the key is (kind, real, epoch)
+    and the gateway opens a new epoch for every snapshot, so the same person
+    is a different pseudonym on every page. The reverse map keeps every epoch,
+    which is what lets `open /r/[IDENT_014]` still work three views later --
+    re-randomising the way out must not break the way back in.
+
+    What that costs is linkage, and linkage is what the model uses to work:
+    "this is the same account I saw on the summary page" stops being
+    available. What it buys is that equality, frequency and co-occurrence --
+    facts about the data that cross without any string crossing -- stop
+    crossing too. §3.27 has the measurement.
+    """
+
+    def __init__(self, path, strict=False, per_occurrence=False):
         self.path = path
+        self.strict = strict
+        self.per_occurrence = per_occurrence
+        self.epoch = 0
         self._lock = threading.Lock()
-        self.fwd = {}   # (kind, real) -> token
+        self.fwd = {}   # (kind, real[, epoch]) -> token
         self.rev = {}   # token -> real
         self.counts = {}
         if os.path.exists(path):
             d = json.load(open(path))
             self.rev = d["rev"]
-            self.fwd = {tuple(k.split("\x00", 1)): v for k, v in d["fwd"].items()}
+            self.fwd = {tuple(k.split("\x00")) for k in ()} or {
+                tuple(k.split("\x00")): v for k, v in d["fwd"].items()}
             self.counts = d["counts"]
+            self.epoch = d.get("epoch", 0)
 
     def save(self):
         with open(self.path, "w") as f:
             json.dump({"rev": self.rev,
-                       "fwd": {"\x00".join(k): v for k, v in self.fwd.items()},
-                       "counts": self.counts}, f, indent=1)
+                       "fwd": {"\x00".join(str(x) for x in k): v
+                               for k, v in self.fwd.items()},
+                       "counts": self.counts, "epoch": self.epoch}, f, indent=1)
+
+    def new_epoch(self):
+        """Start a new snapshot. Only meaningful in strict mode."""
+        with self._lock:
+            self.epoch += 1
+            return self.epoch
+
+    def _key(self, kind, real):
+        if self.per_occurrence:
+            # a fresh key every time, so nothing is ever reused
+            self.counts["__occ"] = self.counts.get("__occ", 0) + 1
+            return (kind, real, self.epoch, self.counts["__occ"])
+        if self.strict:
+            return (kind, real, self.epoch)
+        return (kind, real)
 
     def token_for(self, kind, real):
-        """Deterministic, stable pseudonym for a real value within this session."""
+        """A pseudonym for this value: stable for the session in relaxed mode,
+        stable for one snapshot in strict mode."""
         real = real.strip()
-        key = (kind, real)
         with self._lock:
+            key = self._key(kind, real)
             if key in self.fwd:
                 return self.fwd[key]
             n = self.counts.get(kind, 0) + 1
@@ -76,6 +114,21 @@ class Vault:
         """Replace every [KIND_nnn] in s with its real value. Used on the way IN."""
         return TOKEN_RE.sub(lambda m: self.rev.get(m.group(0), m.group(0)), s)
 
+    def held(self, real):
+        """Has this value been judged data at any point, in any epoch?
+
+        The sticky rule is about the VERDICT, not the token: a value the vault
+        has ever held is data for the rest of the session, even in strict mode
+        where its pseudonym changes on every page. Separating the two was the
+        whole difficulty of strict mode -- re-randomising the token must not
+        re-open a question that was already settled.
+        """
+        if getattr(self, "_held_n", -1) != len(self.rev):
+            self._held = {r.strip() for r in self.rev.values()}
+            self._held_n = len(self.rev)
+        real = (real or "").strip()
+        return bool(real) and real in self._held
+
     def known(self, real):
         """The token this exact value already has, if any.
 
@@ -87,6 +140,16 @@ class Vault:
         would otherwise have to catch after the fact.
         """
         real = (real or "").strip()
+        if not real:
+            return None
+        if self.strict or self.per_occurrence:
+            # the verdict is sticky, the pseudonym is not: if this value has
+            # ever been held, give it this snapshot's token (minting one if
+            # this snapshot has not needed it yet)
+            if not self.held(real):
+                return None
+            kind = self.kind_of(real) or "OTHER"
+            return self.token_for(kind, real)
         if getattr(self, "_known_n", -1) != len(self.rev):
             self._known = {r.strip(): t for t, r in self.rev.items()}
             self._known_n = len(self.rev)
@@ -101,7 +164,8 @@ class Vault:
         encoder, which is the one process that should never hold plaintext.
         """
         real = (real or "").strip()
-        for (kind, r), tok in self.fwd.items():
+        for key, tok in self.fwd.items():
+            kind, r = key[0], key[1]
             if r.strip() == real and kind != "SECRET":
                 return kind
         return None
@@ -122,8 +186,8 @@ class Vault:
         * Matches must respect word boundaries, so a held value cannot be
           rewritten inside a longer unrelated word.
         """
-        self.known("")                      # refresh the index
-        candidates = [r for r in sorted(self._known, key=len, reverse=True)
+        self.held("")                       # refresh the index
+        candidates = [r for r in sorted(self._held, key=len, reverse=True)
                       if len(r) >= 4]
         if not candidates:
             return (text, False)
@@ -143,7 +207,10 @@ class Vault:
                 pat = re.escape(real)
                 if real[0].isalnum(): pat = r"\b" + pat
                 if real[-1].isalnum(): pat = pat + r"\b"
-                new_part, n = re.subn(pat, self._known[real].replace("\\", "\\\\"), part)
+                tok = self.known(real)
+                if not tok:
+                    continue
+                new_part, n = re.subn(pat, tok.replace("\\", "\\\\"), part)
                 if n:
                     part, hit = new_part, True
             out.append(part)
@@ -155,9 +222,13 @@ class Vault:
         if getattr(self, "_shape_n", -1) == len(self.rev):
             return self._shape_cache
         idx = {}
-        for (kind, real), tok in self.fwd.items():
+        for key, tok in self.fwd.items():
+            kind, real = key[0], key[1]
             if kind == "SECRET":
                 continue
+            if (self.strict or self.per_occurrence) and (
+                    len(key) < 3 or key[2] != self.epoch):
+                continue          # only this snapshot's tokens may be shown
             sh = shape(real)
             if sh:
                 idx.setdefault(sh, (kind, tok))
@@ -173,7 +244,8 @@ class Vault:
         nothing but shapes and token names leaving the vault.
         """
         idx = {}
-        for (kind, real), tok in self.fwd.items():
+        for key, tok in self.fwd.items():
+            kind, real = key[0], key[1]
             r = (real or "").strip()
             if kind == "SECRET" or not lo <= len(r) <= hi:
                 continue

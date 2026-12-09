@@ -71,7 +71,7 @@ LEXICON = {
 }
 
 TOKEN = re.compile(r"^\[(?:SECRET_[A-Z0-9_]+|[A-Z][A-Z0-9_]{1,24}_\d{3,})\]$")
-MAG = re.compile(r"^\[MAG_1e\d+\]$")
+MAG = re.compile(r"^(?:\[MAG_1e\d+\]|\[FEW\])$")
 REF = re.compile(r"^\[?e\d+\]?$")   # bracketed in views, bare in command acks
 HINT = re.compile(r"^~\d+d$")
 # A file the gateway itself named. The export path writes out/export-NN.csv
@@ -160,7 +160,11 @@ def _unknown(text, vault_tokens, approved, origin, extra_ok=()):
             continue
         if REF.match(w) or MAG.match(w) or HINT.match(w) or FILENAME.match(w):
             continue
-        if ORDINAL.match(w) and MAX_ORDINAL and int(w) <= MAX_ORDINAL:
+        # MAX_ORDINAL=0 means no ordinals at all, not unlimited. This line
+        # happened to be right because `and MAX_ORDINAL` is falsy at 0; the
+        # grammar's copy of the same test was not (§3.27), so it is spelled
+        # out here rather than left to luck.
+        if ORDINAL.match(w) and MAX_ORDINAL > 0 and int(w) <= MAX_ORDINAL:
             continue
         w = _strip(w)                 # [NUMBER_001]~4d, [PERSON_010].csv
         if w in LEXICON or REF.match(w) or MAG.match(w) or HINT.match(w):

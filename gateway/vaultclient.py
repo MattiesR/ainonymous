@@ -93,6 +93,14 @@ class VaultClient:
     def registry_counts(self):
         return self.call("registry")
 
+    def new_epoch(self):
+        """Open a new snapshot. In strict mode every value is re-pseudonymised
+        from here on, so nothing the model has already seen links to it."""
+        return self.call("new_epoch")["epoch"]
+
+    def held(self, real):
+        return self.call("held", real=real)["held"]
+
     def kind_of(self, real):
         return self.call("kind_of", real=real)["kind"]
 

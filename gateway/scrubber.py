@@ -9,7 +9,8 @@ Policy is deny-by-default: a text node reaches the remote model verbatim only
 if stage 1 found no pattern in it AND the local LLM calls it application
 chrome. Everything else becomes a stable pseudonym from the vault.
 """
-import collections, concurrent.futures as cf, json, re, os, hashlib, urllib.request
+import collections, concurrent.futures as cf, json, re, os, hashlib, hmac
+import urllib.request
 
 # Which controls actually fired. Checking outputs cannot see a control that
 # stopped running: `self._raw = scrub is not self.scrub` was always True, so
@@ -52,6 +53,7 @@ class LocalClassifier:
     def __init__(self, cache_path, model=MODEL):
         self.model = model
         self.cache_path = cache_path
+        self.key = self._cache_key()
         self.cache = json.load(open(cache_path)) if os.path.exists(cache_path) else {}
         self.calls = 0          # strings judged by the model
         self.batches = 0        # round trips to the model
@@ -100,12 +102,35 @@ class LocalClassifier:
             list(ex.map(self.classify, todo))
         return len(todo)
 
+    def _cache_key(self):
+        """A per-deployment key for the cache's digests.
+
+        The cache used to be keyed by a bare sha256 of model+string. It holds
+        no plaintext, which is why it looked harmless -- but an unsalted digest
+        of a short string is an oracle: anyone with the file and a list of
+        likely names can confirm which of them this site showed. The ledger
+        learned this already (§3.17 uses an HMAC for exactly this reason); this
+        file predates that reasoning. A key makes the digests meaningless to a
+        reader who does not have it, and it is why a provisioning pack ships
+        reviewable plaintext of the CHROME strings instead of this file.
+        """
+        path = self.cache_path + ".key"
+        if os.path.exists(path):
+            return bytes.fromhex(open(path).read().strip())
+        import secrets
+        k = secrets.token_bytes(32)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as f:
+            f.write(k.hex())
+        return k
+
     def _key(self, text):
         """Cache key includes the model: a verdict is only valid for the model
         that gave it. Keyed by string alone, swapping or re-quantising the
         local model would silently inherit every stale verdict -- including the
         wrong ones that the cohort rules were added to cover for."""
-        return hashlib.sha256(f"{self.model}\x00{text}".encode()).hexdigest()[:16]
+        return hmac.new(self.key, f"{self.model}\x00{text}".encode(),
+                        hashlib.sha256).hexdigest()[:16]
 
     def classify(self, text):
         key = self._key(text)

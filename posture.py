@@ -97,6 +97,16 @@ def uid_of(pid):
 def main():
     me = os.getuid()
 
+    # ---- the disclosure mode ----
+    import config as C
+    row("disclosure mode", "CONVENTIONAL" if C.STRICT else "ABSENT",
+        (f"strict: a value is re-pseudonymised every snapshot, so nothing "
+         f"links across pages; k-anonymity floor {C.K_ANON}; ordinals off"
+         if C.STRICT else
+         "relaxed: a value keeps one pseudonym all session, so equality, "
+         "frequency and co-occurrence cross even though no string does. Set "
+         "GW_MODE=strict for data where linkage itself is the risk."))
+
     # ---- the verifier ----
     v = gwl("__verify")
     alive = v.startswith("{")

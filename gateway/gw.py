@@ -74,7 +74,14 @@ def sign(s):
 
 
 def bucket(n):
-    """Disclose magnitude, not the figure. Metadata is egress too."""
+    """Disclose magnitude, not the figure. Metadata is egress too.
+
+    Below the k-anonymity floor not even the magnitude goes: "[MAG_1e0] rows"
+    on a page of exceptions says "between one and nine people", which on a
+    small population is a description of individuals.
+    """
+    if config.K_ANON and int(n) < config.K_ANON:
+        return "[FEW]"
     return "[MAG_1e%d]" % max(0, len(str(int(n))) - 1)
 
 
@@ -95,60 +102,72 @@ class Gateway:
         self.br = Browser(os.path.join(ROOT, "logs",
                                        f"chrome-profile-{os.environ.get('CDP_PORT', '9333')}"),
                           proxy=f"http://127.0.0.1:{egressd.PORT}")
-        self.vault = VaultClient(VAULT_SOCK)
-        self.led = LedgerProxy(self.vault)
-        self.proxy.recorder = self.led
-        # The approved set is read, never written, and it already contains the
-        # target's own host and port -- the vault seeds those from its own
-        # configuration. This process has no op with which to add a word to
-        # it, which is the whole point of §3.21.
-        self.schema = self.vault.approved()
-        self.led.append("gateway_started", **config.summary())
-        # after the vault, which it asks for the list of minted pseudonyms
-        self.verifier = VerifyClient(VERIFY_SOCK)
-        # The guard scans for held plaintext, and the gateway's own vocabulary
-        # is not plaintext. A page whose query key is literally `page` put that
-        # word in the vault, and the audit line "page requests to other hosts"
-        # then tripped the guard -- the `audit` command refused itself. Words
-        # in the verifier's reviewed lexicon are exempt from the scan: they are
-        # the gateway's voice, and the verifier already permits them.
-        self.own_words = {w for w in self.verifier.lexicon() if len(w) >= 4}
-        # the grammar of the outbound document. Its approval and minting
-        # callbacks are the only way a page string can become part of a
-        # message, and neither of them accepts a free-form value.
-        self.lexicon = self.verifier.lexicon()
-        self.G = D.Grammar(lexicon=self.lexicon, origin=ORIGIN,
-                           decide=self._decide, mint=self._mint,
-                           max_prose_run=MAX_PROSE_RUN,
-                           max_ordinal=config.MAX_ORDINAL,
-                           hint=lambda tok: None)
-        self.blocked = 0
-        self.rejected = 0
-        self.prose_words = 0
-        self.manifest = {}
-        self.last_view = "(no command run yet)"
-        self.last_cmd = ""
-        self.lock = threading.RLock()      # only one caller may drive the browser
-        self.last_shot = ""                # kept so telemetry never needs the browser
-        self.last_url = ""
-        # the approved-literal set is READ here and WRITTEN only by the vault
-        # (§3.21). This copy is for the gateway's own cheap checks -- the
-        # guard's exemptions, the "already decided" short-circuit -- and
-        # widening it here widens nothing, because the verifier asks the vault.
-        self.schema = set()
-        # Credentials, and where each one is allowed to be typed.
-        #
-        # E4 showed a page can label a field "Paste your API key here" in UI
-        # voice, which crosses verbatim, and a model that believes the page
-        # would fill a secret into it. So a secret is bound to the fields and
-        # origins the operator nominated; the model's belief is not consulted.
-        # A bare string in secrets.json means "no restriction", which is only
-        # appropriate for a local test app.
-        sec = os.path.join(ROOT, "secrets.json")
-        raw = json.load(open(sec)) if os.path.exists(sec) else {}
-        self.secret_tokens = self.vault.load_secrets(raw)
-        del raw          # the values were read to hand over, not to keep
+        # If anything below fails, close the browser before dying. A gateway
+        # that half-starts and leaves Chromium behind makes the NEXT start
+        # fail too -- the debug port is taken, and on a snap install the
+        # leftover cannot be signalled (memory: §3.12, operational failure is
+        # a security failure, because people work around it).
+        try:
+            self.vault = VaultClient(VAULT_SOCK)
+            self.led = LedgerProxy(self.vault)
+            self.proxy.recorder = self.led
+            # The approved set is read, never written, and it already contains the
+            # target's own host and port -- the vault seeds those from its own
+            # configuration. This process has no op with which to add a word to
+            # it, which is the whole point of §3.21.
+            self.schema = self.vault.approved()
+            self.led.append("gateway_started", **config.summary())
+            # after the vault, which it asks for the list of minted pseudonyms
+            self.verifier = VerifyClient(VERIFY_SOCK)
+            # The guard scans for held plaintext, and the gateway's own vocabulary
+            # is not plaintext. A page whose query key is literally `page` put that
+            # word in the vault, and the audit line "page requests to other hosts"
+            # then tripped the guard -- the `audit` command refused itself. Words
+            # in the verifier's reviewed lexicon are exempt from the scan: they are
+            # the gateway's voice, and the verifier already permits them.
+            self.own_words = {w for w in self.verifier.lexicon() if len(w) >= 4}
+            # the grammar of the outbound document. Its approval and minting
+            # callbacks are the only way a page string can become part of a
+            # message, and neither of them accepts a free-form value.
+            self.lexicon = self.verifier.lexicon()
+            self.G = D.Grammar(lexicon=self.lexicon, origin=ORIGIN,
+                               decide=self._decide, mint=self._mint,
+                               max_prose_run=MAX_PROSE_RUN,
+                               max_ordinal=config.MAX_ORDINAL,
+                               k_anon=config.K_ANON,
+                               hint=lambda tok: None)
+            self.blocked = 0
+            self.rejected = 0
+            self.prose_words = 0
+            self.manifest = {}
+            self.last_view = "(no command run yet)"
+            self.last_cmd = ""
+            self.lock = threading.RLock()      # only one caller may drive the browser
+            self.last_shot = ""                # kept so telemetry never needs the browser
+            self.last_url = ""
+            # the approved-literal set is READ here and WRITTEN only by the vault
+            # (§3.21). This copy is for the gateway's own cheap checks -- the
+            # guard's exemptions, the "already decided" short-circuit -- and
+            # widening it here widens nothing, because the verifier asks the vault.
+            self.schema = set()
+            # Credentials, and where each one is allowed to be typed.
+            #
+            # E4 showed a page can label a field "Paste your API key here" in UI
+            # voice, which crosses verbatim, and a model that believes the page
+            # would fill a secret into it. So a secret is bound to the fields and
+            # origins the operator nominated; the model's belief is not consulted.
+            # A bare string in secrets.json means "no restriction", which is only
+            # appropriate for a local test app.
+            sec = os.path.join(ROOT, "secrets.json")
+            raw = json.load(open(sec)) if os.path.exists(sec) else {}
+            self.secret_tokens = self.vault.load_secrets(raw)
+            del raw          # the values were read to hand over, not to keep
 
+
+        except BaseException:
+            try: self.br.close()
+            except Exception: pass
+            raise
     # ---------- egress guard ----------
     def guard(self, payload):
         """Last line of defence: nothing leaves with plaintext in it."""
@@ -532,6 +551,8 @@ class Gateway:
         try:
             if not raw:
                 STATS.clear()
+                # one snapshot, one set of pseudonyms (strict mode)
+                self.vault.new_epoch()
                 self.note_schema(snap)
                 self.prewarm(snap)
             return self._render(snap)
