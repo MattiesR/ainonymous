@@ -14,7 +14,7 @@ page's only route off the machine. The outbound message is a typed document whos
 validate themselves, so page text has no representation in it. Measured state:
 22/22 canary channels withheld, 5/5 controls asserted on a cold render, twelve unit suites plus six
 integration suites green, the blind harvest benchmark at 45/45 on a freshly seeded site,
-audit chain intact. Thirty-three findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
+audit chain intact. Thirty-four findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
 (structure over discipline), §3.16 (the browser leaks too), §3.18 (a suite can
 pass without testing anything), §3.19 and §3.21 (a check must not
 source its reference data — by argument, file or default — from the thing it
@@ -400,6 +400,15 @@ negative test. Positive controls — "the attack works without the control", "th
 sweep produced output" — are not optional extras; without them a green suite is
 compatible with nothing running at all.
 
+**Third occurrence, in a measurement rather than a test.** `strict_cost.py`
+printed a tidy comparison table of zeros — 1 page, 0 pseudonyms, 0 shared
+between pages — because the application under test was not running. A number
+that reads 0 when nothing happened and 0 when everything worked perfectly is
+not a measurement. It asserts the walk reached pages before reporting what the
+walk found, which is the guard the canary sweep and the injection runner
+already had. The habit is general: **every harness that reports a number should
+first assert that it had something to count.**
+
 ### 3.19 A whitelist supplied by the party it constrains is a formality
 
 The verifier was a whitelist, independently implemented, and it caught real
@@ -715,11 +724,21 @@ Measured on one site, both modes, one shared classifier cache
 
 | | relaxed | strict |
 |---|---|---|
-| pages reached / commands used | 6 / 9 | 6 / 9 |
-| pseudonyms per page | 17.7 | 17.7 |
-| **pseudonyms shared between consecutive pages** | **73** | **0** |
-| distinct pseudonyms | 33 | 106 |
-| vault entries | 38 | 111 |
+| pages reached / commands used | 6 / 10 | 6 / 10 |
+| pseudonyms per page | 19.3 | 19.3 |
+| **page pairs sharing at least one pseudonym** | **15 of 15** | **0 of 15** |
+| pseudonyms shared between consecutive pages | 79 | 0 |
+| distinct pseudonyms | 37 | 116 |
+| vault entries | 50 | 143 |
+
+The first row is the one to read. Six pages make fifteen pairs, and in relaxed
+mode **every** pair shares a pseudonym: any two pages the model has seen can be
+linked to each other. That is not a nuance of the design, it is the design --
+stable pseudonyms are what let a model work across a site - and it is also the
+side channel, stated as a number instead of as a worry. In strict mode no pair
+is linkable, and a task whose answer requires recognising a value from an
+earlier page is therefore unanswerable, by construction rather than by
+accident.
 
 The honest reading matters more than the numbers. A scripted walk follows
 element refs and re-reads each page's own links, so it never needs to
@@ -914,6 +933,40 @@ a `Ref` leaf, and anything else is not quoted.
 **Implication:** "do not echo input" has to be a property of how replies are
 *built*, not a rule applied where someone remembered. The third occurrence is
 the signal: a convention that keeps being violated is a missing mechanism.
+
+### 3.34 An approach that measured worse than doing nothing
+
+Deny-by-default suggests an obvious strengthening: when the classifier calls a
+string application furniture, override it if the string is *shaped like a
+proper noun*. A classifier that calls `Ingrid Vandenberghe` chrome is wrong in
+the only direction that matters, and the shape of a name is one of the few
+things a regex can see.
+
+Measured on the labelled corpus (`NAME_OVERRIDE=1`, `quality_test.py --full`):
+
+| | leaks | over-redaction |
+|---|---|---|
+| without | 0 deterministic / 1 classifier | 2 / 82 = **2%** |
+| with | 0 deterministic / 1 classifier | 6 / 82 = **7%** |
+
+**It caught nothing.** On this corpus the local model already calls every name
+DATA, so the override never fired usefully — and the four new casualties were
+`Export CSV`, `Download CSV`, `Field Service` and `Monthly Close`: the words a
+person needs in order to use the page. §3.9 is about exactly that outcome, from
+the other end: a control that gets in the way gets switched off, and a
+switched-off control protects nothing.
+
+The code stays behind a default-off flag with the numbers in its docstring,
+because a weaker local model might need it and because a measurement is worth
+more written down than re-derived. But the result is a rejection, and the
+reason this finding is in the list is what it says about method: I would have
+shipped this as *obviously safer* without the harness. "Obviously safer" is
+how over-redaction arrives, and the second error direction is not optional to
+measure (§3.23).
+
+**Implication:** a plausible tightening deserves the same measurement as a
+feature. The ones that cost nothing and buy nothing are the easiest to adopt
+and the hardest to notice afterwards.
 
 ## 4. Target architecture
 

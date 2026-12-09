@@ -92,6 +92,16 @@ def run_mode(mode, cache):
             queue += [h for _, _, h in LINK.findall(out)
                       if h.startswith("/") and h not in seen]
         tokens = [set(TOKEN.findall(v)) for v in views]
+        # The linkage question, asked concretely: take a value the operator
+        # can see on two different pages, and ask whether the MODEL's views of
+        # those pages give it the same name. If they do, any task that depends
+        # on "this is the same thing I saw before" is answerable; if they do
+        # not, it is not, and no amount of re-reading helps.
+        linkable = 0
+        for a in range(len(views)):
+            for b in range(a + 1, len(views)):
+                if tokens[a] & tokens[b]:
+                    linkable += 1
         shared = sum(len(tokens[i] & tokens[i + 1]) for i in range(len(tokens) - 1))
         prose = sum(len(re.findall(r"«(.*?)»", v)) for v in views)
         prose_words = sum(len(m.split()) for v in views
@@ -100,6 +110,7 @@ def run_mode(mode, cache):
         vault = len(json.load(open(os.path.join(tmp, "vault.json")))["rev"]) \
             if os.path.exists(os.path.join(tmp, "vault.json")) else 0
         return {"pages": len(views), "commands": commands,
+                "page_pairs_with_a_shared_pseudonym": linkable,
                 "distinct_pseudonyms": len(set().union(*tokens) if tokens else []),
                 "pseudonyms_per_page": round(
                     sum(len(t) for t in tokens) / max(1, len(tokens)), 1),
@@ -128,6 +139,17 @@ def main():
     for mode in ("relaxed", "strict"):
         print(f"walking the site in {mode} mode...")
         out[mode] = run_mode(mode, cache)
+        # Assert the walk happened before reporting what it found. Without
+        # this the harness prints a tidy table of zeros when the application
+        # under test is not running -- which is what it did to me, and is
+        # 3.18 for the third time: a measurement that cannot fail is not a
+        # measurement.
+        if out[mode]["pages"] < 3 or out[mode]["distinct_pseudonyms"] < 5:
+            print(f"  the walk reached {out[mode]['pages']} page(s) and "
+                  f"{out[mode]['distinct_pseudonyms']} pseudonym(s): the "
+                  f"application under test is probably not running "
+                  f"(./ainonymous start). Nothing was measured.")
+            return 2
     keys = list(out["relaxed"])
     w = max(len(k) for k in keys)
     print(f"\n  {'':{w}}  {'relaxed':>10} {'strict':>10}")

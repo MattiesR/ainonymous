@@ -1,7 +1,12 @@
-# Pseudonymising browser gateway — proof of concept
+# ainonymous — a pseudonymising browser gateway
 
 Drive a confidential browser-based application with a strong remote model
-(Claude) while no page content, record or credential ever leaves the machine.
+(Claude) while no page content, record or credential leaves the machine.
+
+Start here: `./ainonymous posture` reports which of this file's claims the
+kernel enforces on your machine and which hold only because the code is
+correct. `docs/IMPLEMENTATION-PLAN.md` is the design and the thirty-four
+findings behind it; `docs/RUNBOOK.md` is what to do when something is wrong.
 
 A local LLM classifies every string on the page; sensitive strings are replaced
 by stable pseudonyms before the view is handed to the remote model. The remote
@@ -11,27 +16,39 @@ real browser. The exported CSV is written to disk locally and is never read into
 the conversation.
 
 ```
- ┌───────────────────────────┐   trust boundary   ┌──────────────────┐
- │ this machine              │                    │ remote model     │
- │                           │                    │                  │
- │  Chromium (CDP)           │                    │  sees only:      │
- │    ↕ real DOM, real CSV   │                    │   [e12] input    │
- │  gateway/browser.py       │                    │   [PERSON_004]   │
- │    ↕                      │   gwc <command>    │   [MAG_1e4]      │
- │  gateway/scrubber.py ──── │ ─────────────────► │                  │
- │    ↕ regex + qwen3:8b     │   over a unix      │  replies with:   │
- │  gateway/vault.py         │   socket, text     │   click e12      │
- │    token ↔ real value     │   only             │   fill e8 [..]   │
- │    ↕                      │ ◄───────────────── │                  │
- │  egress guard             │                    │                  │
- │  out/*.csv  logs/*.log    │                    │                  │
- └───────────────────────────┘                    └──────────────────┘
+ ┌─────────────────────────────────────────┐  trust  ┌──────────────────┐
+ │ this machine                            │ boundary│ remote model     │
+ │                                         │         │                  │
+ │  Chromium (CDP) ── allowlist proxy ──►  │         │  sees only:      │
+ │    ↕ real DOM, real CSV   (one host)    │         │   [e12] input    │
+ │  encoder            typed document      │  gwc    │   [PERSON_004]   │
+ │    ↕ detectors + qwen3:8b ──────────────│────────►│   [MAG_1e4]      │
+ │  vault  pseudonyms, credentials,        │  over a │   «page text»    │
+ │         the registry, the audit ledger  │  unix   │                  │
+ │    ↕                                    │  socket │  replies with:   │
+ │  verifier  independent whitelist,       │◄────────│   click e12      │
+ │            fails closed                 │         │   fill e8 [..]   │
+ │  out/*.csv   logs/ledger.jsonl          │         │                  │
+ └─────────────────────────────────────────┘         └──────────────────┘
+      four processes, one socket each            the model's own process
+      ./ainonymous posture says which of          runs in a namespace
+      these boundaries the kernel enforces        with no network
 ```
+
+Four processes rather than one, because each boundary is a thing some component
+must not be able to do:
+
+| | |
+| --- | --- |
+| **encoder** (`gateway/gw.py`) | drives the browser and builds the outbound message as a typed document. Holds no plaintext map, cannot approve a literal, cannot forge an audit record. |
+| **vault** (`gateway/vaultd.py`) | the pseudonyms, the credentials (which it types itself), the approval registry, and the ledger it is the only writer of. |
+| **verifier** (`gateway/verifyd.py`) | an independent whitelist with its own copy of the rules, sourcing what it allows from the vault rather than from the encoder. Unreachable means nothing is sent. |
+| **egress proxy** (`gateway/egressd.py`) | the page's only route off the machine, carrying one host and recording every refusal. |
 
 ## Run it
 
 ```bash
-./start.sh
+./ainonymous start
 ```
 
 Two windows, side by side:

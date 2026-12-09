@@ -191,6 +191,41 @@ def candidates(text):
     return out
 
 
+# A deterministic override on the classifier's CHROME verdict, for strings
+# shaped like a proper noun. OFF by default, and the reason is a measurement
+# rather than a preference. On the labelled corpus (quality_test.py --full):
+#
+#                        leaks            over-redaction
+#   without              0 det / 1 clf    2/82  = 2%
+#   with NAME_OVERRIDE=1 0 det / 1 clf    6/82  = 7%
+#
+# It caught nothing the classifier had missed -- on this corpus qwen already
+# calls every name DATA -- and the four new casualties were "Export CSV",
+# "Download CSV", "Field Service" and "Monthly Close", which is to say the
+# words a person needs in order to use the page (§3.9: a control that gets in
+# the way gets switched off). Kept behind the flag because a weaker local
+# model might need it, and because the measurement is worth more written down
+# than re-derived.
+NAME_OVERRIDE = os.environ.get("NAME_OVERRIDE", "0") == "1"
+NAME_SHAPE = re.compile(r"^(?:[A-Z][\w'’-]+)(?:\s+(?:van|von|de|der|den|"
+                        r"du|di|da|la|le|el|bin|ibn|of)?\s*[A-Z][\w'’-]+)+$")
+
+
+def looks_like_a_name(text, approved=()):
+    """Two or more capitalised words, none of them reviewed vocabulary.
+
+    The idea is deny-by-default taken one step further: a classifier that
+    calls `Ingrid Vandenberghe` application furniture is wrong in the only
+    direction that matters, and the shape of a personal or organisation name
+    is one of the few things a regex can see. What it cannot see is the
+    difference between that and `Monthly Close`.
+    """
+    t = (text or "").strip()
+    if not 3 <= len(t) <= 60 or t in approved:
+        return False
+    return bool(NAME_SHAPE.match(t))
+
+
 def scrub_text(text, vault, clf):
     """Return (redacted_text, n_replacements). Never returns source plaintext."""
     text = re.sub(r"\s+", " ", text).strip()
@@ -241,6 +276,10 @@ def scrub_text(text, vault, clf):
             STATS["shape_cohort"] += 1
             clf._explain(text, "DATA", sib[0], "shape-cohort")
             return vault.token_for(sib[0], text), 1
+        if NAME_OVERRIDE and looks_like_a_name(text):
+            STATS["name_override"] += 1
+            clf._explain(text, "DATA", "PERSON", "name-shape")
+            return vault.token_for("PERSON", text), 1
         clf._explain(text, cls, kind, "qwen")
         return text, 0
     clf._explain(text, cls, kind, "qwen")
