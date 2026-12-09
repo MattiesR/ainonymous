@@ -12,9 +12,9 @@ encoder, the vault (pseudonyms, credentials, audit ledger), the verifier
 (independent whitelist, fails closed), and an allowlist proxy that is the
 page's only route off the machine. The outbound message is a typed document whose leaves
 validate themselves, so page text has no representation in it. Measured state:
-22/22 canary channels withheld, 5/5 controls asserted on a cold render, twelve
+22/22 canary channels withheld, 5/5 controls asserted on a cold render, thirteen
 suites green, the blind harvest benchmark at 45/45 on a freshly seeded site,
-audit chain intact. Twenty-six findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
+audit chain intact. Twenty-eight findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
 (structure over discipline), §3.16 (the browser leaks too), §3.18 (a suite can
 pass without testing anything), §3.19 and §3.21 (a check must not
 source its reference data — by argument, file or default — from the thing it
@@ -688,6 +688,92 @@ distribution's packaging or the kernel's configuration is not a property of the
 code, and it should be reported per machine, by a tool, not asserted once in a
 document.
 
+### 3.27 Strict mode: what linkage is worth, measured
+
+Relaxed mode gives a value one pseudonym for the session. That is what makes a
+view workable — the model can tell that the account on the summary page is the
+account on the detail page — and it is also a side channel. **Equality,
+frequency and co-occurrence are facts about the data, and they cross even
+though no string crosses.** On a small population they can be enough on their
+own: a token that appears on four pages and nowhere else, forty rows sharing
+one `[PLACE_002]`, two people who always appear together.
+
+`GW_MODE=strict` re-pseudonymises every value on every snapshot. The vault
+keeps every epoch in its reverse map, so `open /r/[IDENT_014]` still works
+three views later — re-randomising the way out must not break the way back in.
+
+The difficult part was not the re-randomisation. It was noticing that the
+sticky rule (§3.3) has two halves that had been one thing: the **verdict** is
+sticky for the session — a value once judged data stays data — while the
+**pseudonym** is not. Those are `vault.held()` and `vault.known()` now. Had
+they stayed merged, strict mode would have re-opened a settled question on
+every page and the classifier would have got a second chance to be wrong about
+every value, repeatedly.
+
+Measured on one site, both modes, one shared classifier cache
+(`strict_cost.py`):
+
+| | relaxed | strict |
+|---|---|---|
+| pages reached / commands used | 6 / 9 | 6 / 9 |
+| pseudonyms per page | 17.7 | 17.7 |
+| **pseudonyms shared between consecutive pages** | **73** | **0** |
+| distinct pseudonyms | 33 | 106 |
+| vault entries | 38 | 111 |
+
+The honest reading matters more than the numbers. A scripted walk follows
+element refs and re-reads each page's own links, so it never needs to
+recognise anything across pages, and it succeeds in both modes — mechanical
+navigation is unaffected. What strict mode removes is exactly what the script
+does not use. A real utility measurement needs an agent doing a task that
+depends on identity across pages; the only observation of that kind here is
+n=1 (the blind harvest was relaxed), and pretending otherwise would make a
+benchmark out of a convenience.
+
+Two limits of strict mode, stated rather than discovered later:
+
+- **The ordinal ban is about the grammar's ordinal leaf, not about digits.**
+  A number inside a page prose run still crosses inside the guillemets —
+  `«Billing — 4 sections»` is unchanged in strict mode. Rewriting page prose
+  is not something this design does; it marks it and caps it. The cap is
+  what bounds that disclosure, and in strict mode the cap is tighter.
+- **Within one snapshot, equality is still visible**: a column of six
+  identical regions reads as one value six times, which is what makes the view
+  usable at all. `PER_OCCURRENCE=1` closes that too and is off by default,
+  because a column of six identical values then reads as six different ones.
+
+And a bug the test found before the feature shipped: `MAX_ORDINAL=0` is
+documented as *no ordinals* and is what strict mode sets — but
+`self.max_ordinal and int(s) > self.max_ordinal` short-circuits at 0, so it
+read as **unlimited**. The verifier's copy of the same test happened to be
+written the other way round, so the failure would have been closed (the message
+refused) rather than leaky; strict mode's ordinal ban was simply switched fully
+on instead of off. Zero as "unlimited" is a convention worth avoiding in a
+policy knob: the safest value of a setting should not be the one that disables
+the check.
+
+### 3.28 A digest is not an anonymisation
+
+The classifier cache holds no plaintext — digests of model+string, mapped to
+verdicts — which is exactly why it looked harmless for weeks. But an unsalted
+digest of a *short, guessable* string is an oracle: anyone with the file and a
+list of likely names can confirm which of them this site showed. The ledger had
+already reasoned this through (§3.17 uses an HMAC for precisely this reason);
+the cache predated that thought and nobody went back. It is HMAC-keyed per
+deployment now.
+
+Which also decided the shape of a provisioning pack. A pack cannot ship the
+cache — its digests are meaningless on another machine, by design — so it
+ships the CHROME strings **in plaintext**. That is not a concession: those are
+the strings this system is willing to show the remote model anyway, and
+plaintext is what lets a human read the pack before trusting it. The DATA
+verdicts stay behind, because a list of the strings a deployment considered
+sensitive is a description of its data.
+
+**Implication:** ask of every derived value whether the input space is small
+enough to enumerate. If it is, the digest is a lookup table and the mitigation
+is a key, not a longer hash.
+
 ## 4. Target architecture
 
 ```
@@ -884,12 +970,35 @@ lists, definition lists) are slots too and are currently judged string by
 string. And task-success measurement beyond the harvest benchmark: one task on
 one generated site is a thin basis for a utility claim.
 
-### P4 — Utility and modes
-Strict mode (per-snapshot pseudonym re-randomisation, no equality side channel,
-k-anonymity floor on counts) vs relaxed mode. Vocabulary UX. Warm-cache
-provisioning so first-visit latency is paid once per deployment, not per session.
-**Exit:** measured utility cost of strict mode on the benchmark; documented
-guidance on which mode fits which data class.
+### P4 — Utility and modes *(landed)*
+
+**Done.** `GW_MODE=strict` (§3.27): per-snapshot pseudonyms, no ordinals, a
+k-anonymity floor on counts (`[FEW]` below `K_ANON`), a tighter prose cap, and
+`PER_OCCURRENCE=1` for deployments that want intra-page equality closed too.
+The review queue is the vocabulary UX (`review.py`, §3.24). `provision.py`
+pays the first visit once per deployment: 48 pages and 173 strings in 95
+seconds turns a 1.9–2.7s first visit into 0.2s, and `--pack` makes what was
+learned reviewable and shippable without carrying any DATA verdict or vault
+value (§3.28).
+
+**Measured:** the disclosure difference is in §3.27's table — 73 shared
+pseudonyms between consecutive pages becomes 0, at 3.2x the vault entries. The
+*utility* cost is only partly measured, and the plan says so rather than
+rounding it up to a benchmark.
+
+**Guidance: which mode fits which data class.**
+
+| Data | Mode | Why |
+|---|---|---|
+| Operational records of a large population (tickets, invoices, inventory) | relaxed | linkage is how the model navigates, and a token shared across pages tells an observer little about any individual |
+| Personal data of a small or known population (a clinic's patients, one team's HR records) | **strict** | with few enough subjects, "the same person appears on these three pages" is itself identifying, and no string has to cross for that to happen |
+| Anything where co-occurrence is the sensitive fact (who met whom, which supplier serves which client) | **strict**, and consider `PER_OCCURRENCE=1` | the relationship is the data; pseudonymising the endpoints does not hide the edge |
+| A page whose counts describe individuals (exception reports, escalations) | any mode, but set `K_ANON` | a bucketed count still says "between one and nine people" |
+| Free-text notes about individuals | either, but lower `MAX_PROSE_RUN` | the prose channel is the one that carries sentences, and a sentence about a person is about that person whatever its nouns are |
+
+**Remaining.** An agent-task benchmark that depends on cross-page identity, so
+the utility cost of strict mode is measured rather than reasoned about; and
+`PER_OCCURRENCE` has no measurement at all beyond "the cost is severe".
 
 ### P5 — Productionisation
 Packaging, supervision, health checks, metrics, log rotation, incident runbook,
@@ -943,30 +1052,35 @@ README without reading the source.
 18. **A convention is not a boundary.** A `__` prefix, a method the code "does
     not call", a field the caller "always fills honestly" — each was a hole
     here (§3.14, §3.17, and the credential-policy inversion in P2).
-19. **Say which controls the kernel enforces and which are promises** (§3.26),
+19. **The safest value of a knob must not be the one that disables the check.**
+    `MAX_ORDINAL=0` meant "no ordinals" and read as "unlimited" (§3.27).
+20. **Ask whether a derived value's input space is enumerable** (§3.28). If it
+    is, a digest is a lookup table, and the fix is a key rather than a longer
+    hash.
+21. **Say which controls the kernel enforces and which are promises** (§3.26),
     per machine, with a tool. A property that depends on the filesystem, the
     packaging or the kernel's configuration is not a property of the code.
-20. **A control nobody can see is working is not working.** A detector
+22. **A control nobody can see is working is not working.** A detector
     shadowed by a broader one (§3.22), a pack that loads but never fires, a
     refusal that needs a restart (§3.24) — each reads as coverage from the
     outside. Assert the effect, in the configuration you deploy.
-21. **Measure the path the string actually takes** (§3.23), or you will fix
+23. **Measure the path the string actually takes** (§3.23), or you will fix
     the wrong component. And measure both error directions: over-redaction is
     how a control gets switched off.
-22. **Authority, not just the call, has to move.** Splitting a check into its
+24. **Authority, not just the call, has to move.** Splitting a check into its
     own process means nothing while its reference data still comes from the
     party being checked — by argument, by file, or by default (§3.19, §3.21).
-23. **Prefer unrepresentable to rejected.** A refused message means the bad
+25. **Prefer unrepresentable to rejected.** A refused message means the bad
     value existed and something caught it. Give the encoder no way to write it
     (§3.20) — and then watch the leaf choices, because that is where the same
     mistake goes to live.
-24. **Ask who supplies a check's reference data.** If it is the component
+26. **Ask who supplies a check's reference data.** If it is the component
     being checked, the check is a style guide (§3.19). And a control that
     no-ops when it crashes is absent exactly when it is needed: fail closed.
-25. **Every negative test needs a positive control.** "Nothing leaked" and
+27. **Every negative test needs a positive control.** "Nothing leaked" and
     "nothing ran" are indistinguishable without one, and the suite will report
     the second as the first (§3.18).
-26. **Trust no vendor flag you have not watched.** `--disable-features=
+28. **Trust no vendor flag you have not watched.** `--disable-features=
     PasswordLeakDetection` did not stop the password leak check; the proxy did
     (§3.16). Verify controls by observing the wire, not by reading the manual.
 
@@ -1070,7 +1184,15 @@ has the refusal counted. Plus the negative control (without the relay, nothing
 is reachable) and an assertion of the one constraint this machine imposes
 (§3.25). `posture.py` reports enforced / conventional / absent per deployment.
 
-### 7.12 Ledger integrity *(built)*
+### 7.12 Disclosure modes *(built)*
+`strict_test.py` holds strict mode to re-pseudonymising every snapshot, to
+rehydrating old tokens anyway, to keeping the verdict sticky while the
+pseudonym changes, and to switching ordinals off and the k-anonymity floor on
+— and holds relaxed mode to doing none of it, because a mode that is silently
+always on is not a mode. `strict_cost.py` walks one site in both modes against
+one classifier cache and reports the disclosure difference.
+
+### 7.13 Ledger integrity *(built)*
 `ledger_test.py` rewrites, deletes, reorders, forges and truncates records and
 asserts each is caught, including the case that is only caught by an anchor kept
 off the machine. `gwl __ledger` reports the live chain's state; the vault is its
