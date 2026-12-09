@@ -12,12 +12,13 @@ encoder, the vault (pseudonyms, credentials, audit ledger), the verifier
 (independent whitelist, fails closed), and an allowlist proxy that is the
 page's only route off the machine. The outbound message is a typed document whose leaves
 validate themselves, so page text has no representation in it. Measured state:
-22/22 canary channels withheld, 5/5 controls asserted on a cold render, eight
+22/22 canary channels withheld, 5/5 controls asserted on a cold render, nine
 suites green, the blind harvest benchmark at 45/45 on a freshly seeded site,
 audit chain intact. Twenty findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
 (structure over discipline), §3.16 (the browser leaks too), §3.18 (a suite can
-pass without testing anything), §3.19 (a check must not source its reference
-data from the thing it checks) and §3.20 (what is left to get wrong once a
+pass without testing anything), §3.19 and §3.21 (a check must not
+source its reference data — by argument, file or default — from the thing it
+checks) and §3.20 (what is left to get wrong once a
 leak is unrepresentable).
 
 ---
@@ -475,6 +476,53 @@ is that the remaining mistakes are visible in one line each — a leaf chosen
 badly — rather than spread across a dozen format strings. That is worth having,
 and it is not the same as being finished.
 
+### 3.21 Approval belongs with the key
+
+§3.19 closed the in-band version of this: the verifier stopped taking the
+whitelist as an argument. What it left was the same problem one remove away.
+The verifier's whitelist is the set of literals the registry approved; the
+registry lived in the encoder, which asked it, wrote the approved word into
+`logs/schema.json`, and left the verifier to read that file. The words allowed
+to cross were therefore whatever the encoder had written down. The component
+the whitelist constrains was also the component granting exemptions.
+
+The registry and the approved-literal file now live in the vault process, with
+the key. The encoder gets one operation — `consider` — which answers with
+either that exact string or a pseudonym for it. One call, one decision: a
+caller told only "no" would have to mint the pseudonym itself, and nothing
+would then stop it printing the literal instead.
+
+Three operations were deleted rather than guarded, and the first one is the
+instructive one:
+
+- **`allow_words`.** I had added it minutes earlier so the encoder could
+  register the target's host and port as crossable — which is to say, I had
+  added an operation that widens the whitelist and handed it to the party the
+  whitelist constrains, in the same change whose purpose was to stop exactly
+  that. The vault seeds those words from its own configuration instead.
+- **`origin`, on the vault and on the verifier.** Both were taking the target
+  origin over the socket from the encoder. The origin decides which words are
+  structure *and* where a credential may be typed.
+
+What this does not close: the vault reads its own approved-literal file at
+startup, so that file is as trustworthy as the filesystem it sits on. The
+runtime path and the in-band path are closed; the at-rest path is a question
+about file ownership, and belongs with the rest of P2's privilege work.
+
+**And a second lesson, from the fix rather than the bug.** Removing the origin
+operation meant each process read the origin from its own environment — which
+is right — but the *default* lived in the encoder. The vault defaulted it to
+the empty string, so every credential was refused as "not permitted on this
+origin" with nothing visibly mismatched anywhere. Configuration that several
+processes must agree on belongs in one module (`gateway/config.py`), and each
+process now records what it loaded in the ledger, because a disagreement about
+shared configuration is silent by nature.
+
+**Implication:** when a check and the thing it checks are split apart, follow
+every input of that check to its source, including the ones that arrive as
+files, defaults or startup arguments. Moving the call is not moving the
+authority.
+
 ## 4. Target architecture
 
 ```
@@ -613,8 +661,8 @@ measured by suites that assert they ran.
 
 - **The vault is its own process** (`gateway/vaultd.py`), reached over a
   socket. The encoder gets `token_for`, `known`, `kind_of`, `shapes`,
-  `substitute`, `rehydrate`, `scan`, `tokens`, `count` — and nothing that
-  returns a real value. There is no `.rev` and no `.fwd` to reach for, so the
+  `substitute`, `rehydrate`, `scan`, `tokens`, `count`, `consider` — and
+  nothing that returns a real value, and nothing that widens the whitelist. There is no `.rev` and no `.fwd` to reach for, so the
   code that used to walk the plaintext map does not compile any more. Two
   consequences worth naming: the egress guard used to pull the whole secret
   list *into the encoder* to ask "is any of this in here?", and now asks the
@@ -631,6 +679,8 @@ measured by suites that assert they ran.
 - **The audit ledger is hash-chained, append-only and single-writer**
   (`gateway/ledger.py`, §3.17), with an anchored head and a tamper suite.
 - **The operator channel is a separate socket** (§3.14), not a prefix.
+- **The registry — the approval authority — is inside the vault** (§3.21), so
+  the encoder can ask about a literal and can no longer approve one.
 
 **Remaining.** The parts that need privilege or kernel help, and are therefore
 deployment work rather than code: a network namespace in which the browser's
@@ -712,17 +762,20 @@ README without reading the source.
 18. **A convention is not a boundary.** A `__` prefix, a method the code "does
     not call", a field the caller "always fills honestly" — each was a hole
     here (§3.14, §3.17, and the credential-policy inversion in P2).
-19. **Prefer unrepresentable to rejected.** A refused message means the bad
+19. **Authority, not just the call, has to move.** Splitting a check into its
+    own process means nothing while its reference data still comes from the
+    party being checked — by argument, by file, or by default (§3.19, §3.21).
+20. **Prefer unrepresentable to rejected.** A refused message means the bad
     value existed and something caught it. Give the encoder no way to write it
     (§3.20) — and then watch the leaf choices, because that is where the same
     mistake goes to live.
-20. **Ask who supplies a check's reference data.** If it is the component
+21. **Ask who supplies a check's reference data.** If it is the component
     being checked, the check is a style guide (§3.19). And a control that
     no-ops when it crashes is absent exactly when it is needed: fail closed.
-21. **Every negative test needs a positive control.** "Nothing leaked" and
+22. **Every negative test needs a positive control.** "Nothing leaked" and
     "nothing ran" are indistinguishable without one, and the suite will report
     the second as the first (§3.18).
-22. **Trust no vendor flag you have not watched.** `--disable-features=
+23. **Trust no vendor flag you have not watched.** `--disable-features=
     PasswordLeakDetection` did not stop the password leak check; the proxy did
     (§3.16). Verify controls by observing the wire, not by reading the manual.
 
@@ -805,7 +858,13 @@ any whitelist its caller tries to supply, records its own verdicts, and fails
 closed when killed. `verifier_alive` is in the control manifest and asserted by
 the canary sweep, so a run cannot pass by not having been checked.
 
-### 7.9 Ledger integrity *(built)*
+### 7.9 Approval authority *(built)*
+`registry_test.py`: the vault decides about a page literal, the corroboration
+rule is enforced there, no operation adds a word to the whitelist, extra
+arguments on `consider` are ignored, and hand-writing a name into
+`schema.json` while the vault runs changes nothing.
+
+### 7.10 Ledger integrity *(built)*
 `ledger_test.py` rewrites, deletes, reorders, forges and truncates records and
 asserts each is caught, including the case that is only caught by an anchor kept
 off the machine. `gwl __ledger` reports the live chain's state; the vault is its
