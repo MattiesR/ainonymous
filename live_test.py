@@ -73,7 +73,14 @@ def main():
             break
         time.sleep(0.25)
 
-    def gw(line, sock=None, t=300):
+    # A per-command bound, not just a per-run one. The budget was checked
+    # between pages, and one real page blew straight past it: a gov.uk listing
+    # has hundreds of strings and the local model judges them at roughly a
+    # second each, so a single page can cost minutes and the run produced
+    # nothing at all. 3.9 again -- latency is a property worth bounding, in the
+    # harness as much as in the product.
+    def gw(line, sock=None, t=None):
+        t = t or float(os.environ.get("LIVE_PAGE_BUDGET", "120"))
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         s.settimeout(t)
         s.connect(sock or SOCKS["GW_SOCK"])
@@ -89,6 +96,7 @@ def main():
     budget = float(os.environ.get("LIVE_BUDGET", "600"))
     seen, queue, views = set(), [path], []
     blocks = rejects = robots = 0
+    slow, cost = [], []
     t0 = time.time()
     while queue and len(views) < pages:
         if time.time() - t0 > budget:
@@ -99,7 +107,17 @@ def main():
         if p in seen:
             continue
         seen.add(p)
-        out = gw(f"open {p}")
+        page_t0 = time.time()
+        try:
+            out = gw(f"open {p}")
+        except (OSError, socket.timeout):
+            print(f"\n  {p}: no answer within "
+                  f"{os.environ.get('LIVE_PAGE_BUDGET', '120')}s -- a page "
+                  f"this large costs minutes on a cold cache "
+                  f"(./provision.py --crawl pays it once)")
+            slow.append(p)
+            continue
+        cost.append((p, time.time() - page_t0))
         if "EGRESS BLOCKED" in out:
             blocks += 1
         elif "VERIFIER REJECTED" in out or "UNREACHABLE" in out:
@@ -139,12 +157,26 @@ def main():
     # and listed it as a host the page tried to reach
     hosts = sorted(set(re.findall(r"refused \w+ to (\S+)", eg)))
     print(" " * 60, end="\r")
+    # Did the page render at all? A one-host allowlist breaks a site whose
+    # markup arrives from a CDN, and "0 blocks, 0 rejections" on an empty
+    # snapshot is the tidiest possible way to measure nothing (3.18).
+    nodes = len(re.findall(r"^\[e\d+\]", views[0][1], re.M)) if views else 0
     print(f"pages reached        : {len(views)}")
+    print(f"elements in view 1   : {nodes}"
+          + ("" if nodes >= 5 else
+             "   <-- the page did not render: a site whose markup or scripts "
+             "come from another host needs that host allowlisted"))
     print(f"egress blocks        : {blocks}"
           + ("" if not blocks else "   <-- OUR output carried plaintext"))
     print(f"verifier rejections  : {rejects}"
           + ("" if not rejects else "   <-- the encoder and the grammar disagree"))
     print(f"robots refusals      : {robots}")
+    if cost:
+        print(f"seconds per page     : "
+              + ", ".join(f"{c:.0f}" for _, c in cost)
+              + "   (cold cache: every string judged by the local model)")
+    if slow:
+        print(f"pages that timed out : {len(slow)}")
     print(f"robots policy        : {rob.splitlines()[0] if rob else '(none)'}")
     if probe:
         print(f"  probe {probe!r}: "

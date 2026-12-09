@@ -129,6 +129,7 @@ class Gateway:
             self.robots = (Robots.fetch(ORIGIN) if config.ROBOTS
                            else Robots(ORIGIN, "", "ok"))
             self.led.append("robots", **self.robots.summary())
+            self._last_nav = 0.0
             # after the vault, which it asks for the list of minted pseudonyms
             self.verifier = VerifyClient(VERIFY_SOCK)
             # The guard scans for held plaintext, and the gateway's own vocabulary
@@ -948,6 +949,16 @@ class Gateway:
                                 _digest={"path_digest": url})
                 return (MSG["robots"] if "disallows" in why
                         else MSG["robots_unknown"])
+            # Crawl-delay is as clear a statement as a Disallow, and the
+            # gateway is the only thing between an eager model and a request
+            # every few hundred milliseconds. Waiting here rather than asking
+            # the model to pace itself: a rule the caller must remember is a
+            # rule that will be forgotten.
+            wait = self.robots.wait_for(getattr(self, "_last_nav", 0.0))
+            if wait:
+                self.led.append("crawl_delay", seconds=round(wait, 1))
+                time.sleep(min(wait, 60))
+            self._last_nav = time.time()
             self.br.goto(url)
             return self.emit(self.render(self.br.snapshot()))
         if cmd == "view":

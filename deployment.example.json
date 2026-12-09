@@ -22,6 +22,12 @@
  "per_occurrence": "0",
  "_per_occurrence": "1 gives every occurrence of a value its own pseudonym, so equality is hidden even within one page. The utility cost is severe: a column of six identical regions reads as six different ones.",
 
+ "robots": "1",
+ "_robots": "Read the target's robots.txt and refuse to navigate where it tells automated clients not to go -- including rules written for AI clients by name, which a growing number of sites now write, and any Crawl-delay they ask for. Turn it off only for an application you own, and own that decision. The gateway decides, so nothing in the page or the transcript can talk the model past it.",
+
+ "robots_agent": "ClaudeBot",
+ "_robots_agent": "The name this client answers to when matching robots.txt groups. Rules naming any AI client are honoured regardless, so this mostly affects which group is matched exactly.",
+
  "cohort_runs": "1",
  "_cohort_runs": "Judge repeated page structures as slots rather than string by string: a run of list items or cards is a slot the same way a table column is, and one data verdict condemns it. cohort_run_min (3) is how many repetitions make a pattern and cohort_run_gap (2) how far apart they may sit, since real markup interleaves.",
 

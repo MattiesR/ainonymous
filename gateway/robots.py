@@ -46,8 +46,10 @@ class Robots:
         self.origin = origin.rstrip("/")
         self.status = status            # "ok", "absent", "unknown"
         self.groups = {}                # agent -> (allow[], disallow[])
+        self.delays = {}                # agent -> crawl-delay seconds
         self.applied = []               # which groups we took rules from
         self.allow, self.disallow = [], []
+        self.delay = 0.0
         if text is not None:
             self._parse(text)
             self._select()
@@ -94,6 +96,13 @@ class Robots:
                 for a in agents:
                     allow, disallow = self.groups[a]
                     (allow if field == "allow" else disallow).append(value)
+            elif field == "crawl-delay" and agents:
+                seen_rule = True
+                try:
+                    for a in agents:
+                        self.delays[a] = float(value)
+                except ValueError:
+                    pass
 
     def _select(self):
         for agent, (allow, disallow) in self.groups.items():
@@ -102,6 +111,11 @@ class Robots:
                 self.applied.append(agent)
                 self.allow += [p for p in allow if p]
                 self.disallow += [p for p in disallow if p]
+                # the longest wait any applicable group asks for. A site that
+                # says "wait 30 seconds" has said something as clearly as a
+                # Disallow, and the gateway is the only thing standing between
+                # an eager model and a request every 200ms.
+                self.delay = max(self.delay, self.delays.get(agent, 0.0))
 
     # ---------- the decision ----------
     @staticmethod
@@ -131,7 +145,15 @@ class Robots:
             return True, ""
         return False, "the site's robots.txt disallows that path for this client"
 
+    def wait_for(self, last_nav):
+        """Seconds to wait before the next navigation, given the last one."""
+        if not self.delay or not last_nav:
+            return 0.0
+        import time
+        return max(0.0, self.delay - (time.time() - last_nav))
+
     def summary(self):
         return {"status": self.status, "groups": len(self.groups),
+                "crawl_delay": self.delay,
                 "applied": sorted(self.applied)[:6],
                 "disallow": len(self.disallow), "allow": len(self.allow)}

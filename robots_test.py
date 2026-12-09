@@ -72,6 +72,28 @@ check("$ anchors the end of the path", not r.allowed("/tmp")[0])
 check("  so a longer path is not caught by it", r.allowed("/tmpfile")[0])
 check("the root is allowed when nothing says otherwise", r.allowed("/")[0])
 
+print("\ncrawl-delay is a statement too")
+d = Robots("https://example.org", """
+User-agent: *
+Crawl-delay: 30
+Disallow: /fave?
+
+User-agent: Googlebot
+Crawl-delay: 1
+""", "ok")
+check("the delay from an applicable group is taken", d.delay == 30.0, f"{d.delay}s")
+check("  and an unrelated crawler's shorter delay is not",
+      d.delay == 30.0, "Googlebot may hurry; we may not")
+check("nothing to wait for before the first navigation",
+      d.wait_for(0) == 0.0)
+import time as _t
+check("most of the delay is still owed right after a navigation",
+      29.0 < d.wait_for(_t.time()) <= 30.0, f"{d.wait_for(_t.time()):.0f}s")
+check("and none of it long afterwards",
+      d.wait_for(_t.time() - 60) == 0.0)
+check("a policy with no delay asks for no wait",
+      Robots("https://example.org", "User-agent: *\nDisallow: /x", "ok").delay == 0)
+
 print("\nwhen there is no policy, and when it cannot be read")
 absent = Robots("https://example.org", "", "absent")
 check("absent means no restrictions", absent.allowed("/anything")[0],

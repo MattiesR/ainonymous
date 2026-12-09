@@ -1014,7 +1014,13 @@ Three decisions worth stating:
   tidy "no restrictions" -- which is not a fact about the site. A response
   that is not plain text and begins with markup is treated as *absent*, and
   the distinction is recorded, because single-page applications do this
-  everywhere.
+  everywhere. `data.gov.uk` does it, which is how I know the rule earns its
+  place.
+- **`Crawl-delay` is a statement too.** One site asks for thirty seconds
+  between requests. The gateway waits, rather than asking the model to pace
+  itself: a rule the caller must remember is a rule that will be forgotten,
+  and the gateway is the only thing standing between an eager model and a
+  request every few hundred milliseconds. The wait is in the ledger.
 
 **The live run itself.** Three pages of that site, with `base,common,uk`
 loaded: **0 egress blocks, 0 verifier rejections**, the robots policy read
