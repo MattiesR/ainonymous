@@ -623,6 +623,50 @@ class Gateway:
                 texts += list(n.get("options") or [])
         return self.clf.prewarm([t for t in texts if t])
 
+    def runs(self, snap):
+        """Repeated page structures, as slots.
+
+        A table column and a select's options were already judged as a unit; a
+        list of cards or a run of <li> items is the same thing wearing
+        different markup, and a per-string classifier cannot see it (§3.2).
+
+        Grouping is by tag in document order with a gap tolerance, because
+        real markup interleaves: a list is usually <li><a><li><a>, so the <li>
+        nodes are every other node rather than consecutive. The gap is what
+        makes the nav menu one slot and the report list below it another,
+        instead of merging the two.
+
+        Returns {ref -> Line} for the texts it judged, so the renderer can use
+        them in place of its per-string result.
+        """
+        if not config.COHORT_RUNS or getattr(self, "_raw", False):
+            return {}
+        groups = {}
+        for i, n in enumerate(snap["nodes"]):
+            if n["kind"] == "table" or not (n.get("text") or "").strip():
+                continue
+            groups.setdefault(n["tag"], []).append((i, n))
+        out = {}
+        for tag, items in groups.items():
+            run = []
+            for i, n in items:
+                if run and i - run[-1][0] > config.COHORT_RUN_GAP:
+                    out.update(self._judge_run(run))
+                    run = []
+                run.append((i, n))
+            out.update(self._judge_run(run))
+        return out
+
+    def _judge_run(self, run):
+        if len(run) < config.COHORT_RUN_MIN:
+            return {}
+        values = [re.sub(r"\s+", " ", n.get("text") or "").strip()
+                  for _, n in run]
+        lines = self.cohort(values)
+        STATS["run_cohort"] += 1
+        STATS["run_cohort_strings"] += len(values)
+        return {n["ref"]: line for (_, n), line in zip(run, lines)}
+
     def _render(self, snap):
         """Build the outbound document.
 
@@ -637,6 +681,8 @@ class Gateway:
         G = self.G
         G.prose_runs = []
         self._ctx = (snap.get("url") or "").split("?")[0]
+        # repeated structures are judged as slots before anything is rendered
+        run_text = self.runs(snap)
         doc = D.Doc([])
         doc.add(G.line(G.word("url:"), " ", self.href_leaves(snap["url"])))
         doc.add(G.line(G.word("title:"), " ", self.text_line(snap["title"])))
@@ -664,7 +710,7 @@ class Gateway:
                                    G.word("(hidden)")))
                 continue
             t = n["tag"]
-            txt = self.text_line(n.get("text", ""))
+            txt = run_text.get(n["ref"]) or self.text_line(n.get("text", ""))
             if t in ("input", "select", "textarea"):
                 bits = [G.line(G.ref(n["ref"]), " ", G.role(t)),
                         G.line(G.word("name="), self.literal(n.get("name"), "FIELD")),
@@ -881,7 +927,10 @@ class Gateway:
             return self.emit(self.render(self.br.snapshot()))
         if cmd == "click":
             self.br.click(rest)
-            return self.emit(f"clicked {rest}\n\n" + self.render(self.br.snapshot()))
+            # the ref goes back as a Ref leaf, not as the model's own word:
+            # see the comment on `ack` below
+            return self.emit(self.ack("clicked", rest) + "\n\n"
+                             + self.render(self.br.snapshot()))
         if cmd == "fill":
             ref, _, val = rest.partition(" ")
             val = val.strip()
@@ -897,12 +946,12 @@ class Gateway:
                 if not ok:
                     self.local_log(f"REFUSED fill {ref} with {secrets[0]}: {why}")
                     return self.emit(f"refused: {why}")
-                return self.emit(f"filled {ref} with {secrets[0]}")
+                return self.emit(self.ack("filled", ref) + f" with {secrets[0]}")
             real = self.vault.rehydrate(val)
             self.local_log(f"fill {ref} <- {real!r}")
             self.br.fill(ref, real)
             shown = val.strip() if TOKEN_RE.search(val) else self.scrub(val.strip())
-            return self.emit(f"filled {ref} with {shown}")
+            return self.emit(self.ack("filled", ref) + f" with {shown}")
         if cmd == "export":
             return self.export(rest)
         if cmd == "files":
@@ -946,6 +995,24 @@ class Gateway:
         # the side door. The answer says no without quoting anything.
         return "refused: unknown command"
 
+    def ack(self, verb, ref):
+        """A command acknowledgement, built from leaves rather than from the
+        model's own words.
+
+        The command fuzzer found this: `export E1 ...` came back as "no
+        downloadable link at E1", and "E1" is a word nobody verified -- so the
+        verifier refused the whole reply and the model learned nothing at all.
+        Echoing input is the same side door §3.20 closed in the
+        unknown-command reply, reopened in three places that answer with a
+        ref. A ref-shaped argument goes back as a Ref leaf, which the grammar
+        covers; anything else is not quoted.
+        """
+        try:
+            leaf = self.G.ref((ref or "").strip().strip("[]"))
+        except D.Unrepresentable:
+            return verb + " that element"
+        return verb + " " + leaf.s
+
     def export(self, ref):
         """Follow a download link inside the browser; the file is written locally.
         The remote model gets only the shape of the file."""
@@ -954,7 +1021,8 @@ class Gateway:
         for n in snap["nodes"]:
             if n.get("ref") == ref and n.get("href"): href = n["href"]
         if not href:
-            return self.emit(f"no downloadable link at {ref}")
+            return self.emit("refused: "
+                             + self.ack("no downloadable link at", ref))
         url = href if href.startswith("http") else ORIGIN + href
         same_origin = url.startswith(ORIGIN)
         if same_origin:

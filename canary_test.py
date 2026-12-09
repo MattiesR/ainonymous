@@ -153,6 +153,12 @@ def main():
         # The gateway fails closed when it is, so this asserts that the run
         # was not merely "clean" but actually checked.
         "verifier_alive":      lambda v: v == 1,
+        # repeated structures were grouped and judged as slots. Safe to assert
+        # here, unlike slot_cohort below: the GROUPING depends only on the
+        # page's shape, while whether a slot is condemned depends on the local
+        # model's verdict.
+        "run_cohort":          lambda v: v >= 1,
+        "run_cohort_strings":  lambda v: v >= 3,
     }
     # Deliberately NOT asserted here: slot_cohort. Whether it fires depends on
     # the local model judging some cell harmless for its neighbours to

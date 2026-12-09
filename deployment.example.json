@@ -22,6 +22,9 @@
  "per_occurrence": "0",
  "_per_occurrence": "1 gives every occurrence of a value its own pseudonym, so equality is hidden even within one page. The utility cost is severe: a column of six identical regions reads as six different ones.",
 
+ "cohort_runs": "1",
+ "_cohort_runs": "Judge repeated page structures as slots rather than string by string: a run of list items or cards is a slot the same way a table column is, and one data verdict condemns it. cohort_run_min (3) is how many repetitions make a pattern and cohort_run_gap (2) how far apart they may sit, since real markup interleaves.",
+
  "retain_days": 0,
  "_retain_days": "How long to keep the operator-only logs that contain plaintext (logs/decisions.jsonl, logs/local.log). 0 keeps them forever, which is a decision and not a default you should leave unexamined."
 }

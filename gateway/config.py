@@ -99,6 +99,18 @@ PACKS = [p.strip() for p in
          str(setting("DETECTOR_PACKS", "detector_packs", "base")).split(",")
          if p.strip()]
 
+# Judge repeated page structures as a slot rather than string by string.
+# A table column and a select's options are already slots; a list of cards, a
+# definition list and a run of <li> items are slots too, and a per-string
+# classifier cannot see that (§3.2). One data verdict condemns the slot.
+# COHORT_RUN_MIN is how many repetitions make a pattern, and COHORT_RUN_GAP
+# how far apart they may sit in document order -- real markup interleaves, so
+# a run of <li> is usually every other node rather than consecutive.
+COHORT_RUNS = str(setting("COHORT_RUNS", "cohort_runs", "1")) in (
+    "1", "true", "True", "yes")
+COHORT_RUN_MIN = int(setting("COHORT_RUN_MIN", "cohort_run_min", 3))
+COHORT_RUN_GAP = int(setting("COHORT_RUN_GAP", "cohort_run_gap", 2))
+
 # Retention for the operator-only logs that hold plaintext. 0 keeps them
 # forever, which is a choice and should be made deliberately: decisions.jsonl
 # is a verbatim record of every string this system has judged.
@@ -107,6 +119,7 @@ RETAIN_DAYS = int(setting("RETAIN_DAYS", "retain_days", 0))
 
 def summary():
     return {"origin": ORIGIN, "mode": MODE, "k_anon": K_ANON,
+            "cohort_runs": COHORT_RUNS,
             "packs": ",".join(PACKS), "config_file": os.path.basename(
                 CONFIG_FILE) if FILE else "(none)",
             "per_occurrence": PER_OCCURRENCE,

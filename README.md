@@ -436,6 +436,7 @@ These are the things that would need work before this guards real data.
 | `ops_test.py` | config precedence, rotation across files, audited re-identification |
 | `fuzz_test.py` | generated pages against the one invariant, with the classifier wrong |
 | `inject_test.py` | ten injection payloads; how many reach the model, and how |
+| `cmdfuzz_test.py` | random commands from the model's side of the boundary |
 | `strict_test.py` | strict mode kills cross-page linkage, and relaxed mode does not |
 | `compare.py` | builds `report.html`: real value / verdict / what the model saw |
 | `logs/decisions.jsonl` | every classifier verdict with plaintext; local only |

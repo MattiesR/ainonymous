@@ -15,7 +15,20 @@ part of that is not true on your machine, `./ainonymous posture` says which.
 ./ainonymous status      # what is running
 ./ainonymous check       # health; exit 0 healthy, 1 degraded, 2 broken
 ./ainonymous posture     # enforced / conventional / absent, per control
-./ainonymous test        # the unit suites
+./ainonymous test        # the twelve unit suites, including the fuzzer
+```
+
+The five suites that need a stack (or start their own) are not in that run,
+and they are the ones that measure the boundary rather than its parts:
+
+```bash
+./canary_test.py --serve                     # 22 channels, each with a sentinel
+./inject_test.py --serve                     # 10 injection payloads
+./.venv/bin/python egress_test.py            # 4 exfiltration routes, with a control
+./netns_test.py                              # the namespace really has no network
+./.venv/bin/python quality_test.py --full    # both error directions, labelled corpus
+./.venv/bin/python fuzz_test.py 500          # a long fuzz run
+./.venv/bin/python cmdfuzz_test.py           # random commands from the model side
 ```
 
 Read `posture` properly, not for the summary line. It distinguishes controls
@@ -57,7 +70,9 @@ tail -20 logs/local.log      # "VERIFIER REJECTED a message:" with the words
 ```
 
 A rejection is **our** bug, not an attack: the encoder emitted something the
-grammar does not cover. Usual causes, in order of likelihood:
+grammar does not cover. (A page *trying* to forge the grammar cannot cause
+one: `[`, `]`, `«` and `»` are rewritten in every page string on arrival, so
+page text cannot spell a leaf.) Usual causes, in order of likelihood:
 
 1. a new status line or refusal message of ours containing a word nobody added
    to `gateway/verify.py`'s `LEXICON` (that list is a review step on purpose);
@@ -212,6 +227,13 @@ Two things to know before changing a pack:
 New patterns need counter-examples, not just examples. A pattern that redacts
 the page's furniture gets switched off by whoever is trying to work, and a
 switched-off detector protects nothing.
+
+If you change the renderer rather than a pack, run the fuzzer long:
+`./.venv/bin/python fuzz_test.py 500`. It generates pages, sets the local
+model's verdict to the worst case the design admits, and holds the result to
+the one invariant — no page string crosses unmarked. It is the instrument that
+found a page writing `[PERSON_001]` into a link and getting a pseudonym leaf
+back.
 
 ---
 
