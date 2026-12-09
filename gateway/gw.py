@@ -17,16 +17,33 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 sys.path.insert(0, HERE)
-from vault import Vault, TOKEN_RE          # noqa: E402
+from vault import TOKEN_RE                 # noqa: E402
+from vaultclient import VaultClient, LedgerProxy   # noqa: E402
 from scrubber import (LocalClassifier, scrub_text, scrub_cohort, regex_hits,
                       STATS)                # noqa: E402
 from vocab import Registry                 # noqa: E402
 from verify import verify                  # noqa: E402
 from browser import Browser                # noqa: E402
 
+# Two sockets, because a prefix is not a boundary.
+#
+# The local-only diagnostics (__why prints the lines where plaintext survived,
+# __state carries a screenshot of the real page) used to be guarded by nothing
+# but a `__` prefix that the daemon noticed and the client did not strip. The
+# model drives the gateway by running `gwc`, and `gwc __why` worked. So the
+# diagnostics move to their own socket: 0600, a separate path, and the
+# model-facing socket refuses anything beginning with `__` outright. In
+# deployment the broker gets only MODEL_SOCK bind-mounted into its namespace,
+# which is what makes this a boundary rather than a rule.
 SOCK      = os.environ.get("GW_SOCK",
     os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "privacy-gw.sock"))
+LOCAL_SOCK = os.environ.get("GW_LOCAL_SOCK",
+    os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "privacy-gw-local.sock"))
 VAULT_F   = os.path.join(ROOT, "logs", "vault.json")
+VAULT_SOCK = os.environ.get("VAULT_SOCK",
+    os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "privacy-vault.sock"))
+# the ledger lives with the vault, which is its only writer -- this process
+# asks for records through LedgerProxy and holds no MAC key
 CACHE_F   = os.path.join(ROOT, "logs", "clf-cache.json")
 EGRESS_F  = os.path.join(ROOT, "logs", "egress.log")   # exactly what the remote side saw
 LOCAL_F   = os.path.join(ROOT, "logs", "local.log")    # operator-only, stays here
@@ -59,9 +76,13 @@ def bucket(n):
 
 class Gateway:
     def __init__(self):
-        self.vault = Vault(VAULT_F)
+        # the browser first: the vault attaches its own DevTools connection to
+        # it so that typing a credential never needs the value in this process
         self.clf = LocalClassifier(CACHE_F)
         self.br = Browser(os.path.join(ROOT, "logs", "chrome-profile"))
+        self.vault = VaultClient(VAULT_SOCK)
+        self.vault.set_origin(ORIGIN)
+        self.led = LedgerProxy(self.vault)
         self.blocked = 0
         self.rejected = 0
         self.prose_words = 0
@@ -85,42 +106,10 @@ class Gateway:
         # origins the operator nominated; the model's belief is not consulted.
         # A bare string in secrets.json means "no restriction", which is only
         # appropriate for a local test app.
-        self.secret_policy = {}
         sec = os.path.join(ROOT, "secrets.json")
-        for name, entry in (json.load(open(sec)) if os.path.exists(sec) else {}).items():
-            if isinstance(entry, dict):
-                val = entry.get("value", "")
-                policy = {"fields": [f.lower() for f in entry.get("fields", [])],
-                          "origins": entry.get("origins", [])}
-            else:
-                val, policy = entry, {"fields": [], "origins": []}
-            tok = f"[SECRET_{name}]"
-            self.vault.rev[tok] = val          # usable by name, never readable
-            self.vault.fwd[("SECRET", val)] = tok
-            self.secret_policy[tok] = policy
-        self.vault.save()
-
-    def secret_allowed(self, token, ref, snap=None):
-        """May this credential be typed into this element?"""
-        policy = self.secret_policy.get(token)
-        if policy is None:
-            return True, ""
-        origins = policy.get("origins") or []
-        if origins and ORIGIN not in origins:
-            return False, f"{token} is not permitted on this origin"
-        fields = policy.get("fields") or []
-        if not fields:
-            return True, ""
-        snap = snap or self.br.snapshot()
-        for n in snap["nodes"]:
-            if n.get("ref") != ref:
-                continue
-            for attr in ("name", "id"):
-                if (n.get(attr) or "").lower() in fields:
-                    return True, ""
-            return False, (f"{token} may only be typed into "
-                           f"{len(fields)} nominated field(s); this is not one")
-        return False, f"no element {ref}"
+        raw = json.load(open(sec)) if os.path.exists(sec) else {}
+        self.secret_tokens = self.vault.load_secrets(raw)
+        del raw          # the values were read to hand over, not to keep
 
     # ---------- egress guard ----------
     def guard(self, payload):
@@ -136,12 +125,12 @@ class Gateway:
         probe = probe.replace(ORIGIN, " ")
 
         problems = []
-        for s in self.vault.secrets():
-            if s and s in probe and s.strip() not in self.schema:
-                # name the token, never the value: a diagnostic that quotes
-                # four characters of the secret is still a disclosure, and it
-                # also made the leak audit flag the guard's own output
-                problems.append(f"vault plaintext present for {self.vault.known(s)}")
+        # the vault answers with token NAMES: this process asks "is anything you
+        # hold in here?" and never receives the values to compare against. It
+        # also means a diagnostic cannot accidentally quote four characters of a
+        # secret, which an earlier version of this very line did.
+        for tok in self.vault.scan(probe, allow=self.schema):
+            problems.append(f"vault plaintext present for {tok}")
         for s, e, kind, val in regex_hits(probe):
             problems.append(f"unredacted {kind} ({len(val)} chars)")
         if problems:
@@ -150,13 +139,32 @@ class Gateway:
                     + "\n   ".join(sorted(set(problems))[:6]))
         return payload
 
-    def emit(self, text):
+    def egress(self, text):
+        """The only way a byte reaches the model side.
+
+        Called by the connection handler, not by the command implementations.
+        That matters: the commands grew a dozen `return self.emit(...)` sites
+        and two paths that returned a string directly ("refused: navigation is
+        pinned...", "unknown command: ..."), and those two skipped every
+        control. A check that each caller must remember to make is a check
+        that will be missed; doing it where the bytes leave means it cannot be.
+        """
         safe = self.guard(text)
         safe = self.second_opinion(safe)
         self.last_view = safe
         with open(EGRESS_F, "a") as f:
             f.write(safe + "\n" + "-" * 60 + "\n")
+        self.led.append("egress", lines=len(safe.splitlines()),
+                        chars=len(safe),
+                        blocked=safe.startswith("!! EGRESS BLOCKED"),
+                        rejected=safe.startswith("!! VERIFIER REJECTED"),
+                        _digest={"view_digest": safe})
         return safe
+
+    def emit(self, text):
+        """Historical name, kept because every command reads better for it.
+        It no longer performs the checks -- see egress()."""
+        return text
 
     def second_opinion(self, payload):
         """Independent check: nothing leaves whose provenance is unknown.
@@ -170,13 +178,16 @@ class Gateway:
         our own bug, three of them introduced while fixing the previous two.
         """
         problems, prose = verify(
-            payload, set(self.vault.rev), self.schema | self.registry.approved,
+            payload, set(self.vault.tokens()), self.schema | self.registry.approved,
             ORIGIN, max_prose_run=MAX_PROSE_RUN,
             max_prose_words=MAX_PROSE_WORDS)
         self.prose_words = sum(len(r.split()) for r in prose)
         if not problems:
+            self.led.append("verdict", verdict="accepted", prose_words=self.prose_words)
             return payload
         self.rejected += 1
+        self.led.append("verdict", verdict="rejected", problems=len(problems),
+                        lines=sorted({ln for ln, _ in problems}))
         detail = "\n   ".join(f"line {ln}: {w}" for ln, w in problems[:6])
         self.local_log(f"VERIFIER REJECTED a message:\n   {detail}")
         return ("!! VERIFIER REJECTED -- the message contained words of unknown "
@@ -423,10 +434,7 @@ class Gateway:
     def suspects(self, local_text):
         """Strings that crossed verbatim while a vault value wears the same
         shape. This is how a classifier miss becomes visible instead of silent."""
-        held = {}
-        for (kind, real), tok in self.vault.fwd.items():
-            if kind == "SECRET" or not 3 <= len(real.strip()) <= 24: continue
-            held.setdefault(sign(real), (kind, tok))
+        held = self.vault.signatures()
         out = {}
         dpath = os.path.join(ROOT, "logs", "decisions.jsonl")
         if not os.path.exists(dpath): return out
@@ -504,7 +512,7 @@ class Gateway:
 
     def _stats(self):
         """Plain counters: no browser, no lock, always answerable."""
-        return {"vault": len(self.vault.rev), "blocked": self.blocked,
+        return {"vault": self.vault.count(), "blocked": self.blocked,
                 "cached": len(self.clf.cache), "calls": self.clf.calls}
 
     # ---------- commands exposed to the remote model ----------
@@ -524,10 +532,8 @@ class Gateway:
             text = self.render(snap)
             out = []
             for i, line in enumerate(text.splitlines()):
-                for val in self.vault.secrets():
-                    if val in line and val.strip() not in self.schema:
-                        out.append(f"line {i}: {self.vault.known(val)} survives in: "
-                                   f"{line[:160]}")
+                for tok in self.vault.scan(line, allow=self.schema):
+                    out.append(f"line {i}: {tok} survives in: {line[:160]}")
             return "\n".join(out) or "no plaintext in the current render"
         if cmd == "__manifest":
             # Which controls fired on the last render. CI asserts this, because
@@ -538,6 +544,15 @@ class Gateway:
             m["verifier_rejections"] = self.rejected
             m["egress_blocks"] = self.blocked
             return json.dumps(m, sort_keys=True)
+        if cmd == "__ledger":
+            # the encoder cannot check the chain itself -- it has no key, by
+            # design -- so it asks the process that owns it
+            st = self.vault.ledger_status()
+            return ("audit ledger: %d records, head %s at #%s\n%s" % (
+                st["records"], (st["head"] or {}).get("mac", "?")[:16],
+                (st["head"] or {}).get("seq", "?"),
+                "chain intact" if not st["problems"] else
+                "CHAIN BROKEN\n  " + "\n  ".join(st["problems"])))
         if cmd == "__stats":
             return json.dumps(self._stats())
         if cmd != "__state":
@@ -557,11 +572,19 @@ class Gateway:
         if cmd == "fill":
             ref, _, val = rest.partition(" ")
             val = val.strip()
-            for tok in re.findall(r"\[SECRET_[A-Z0-9_]+\]", val):
-                ok, why = self.secret_allowed(tok, ref)
+            secrets = re.findall(r"\[SECRET_[A-Z0-9_]+\]", val)
+            if secrets:
+                # the vault types it, reads the field's own name and id from the
+                # live page, and decides. This process never sees the value and
+                # cannot describe the field dishonestly to get past the policy.
+                if val.strip() != secrets[0] or len(secrets) > 1:
+                    return self.emit("refused: a credential is typed on its own, "
+                                     "not inside other text")
+                ok, why = self.vault.fill_secret(ref, secrets[0])
                 if not ok:
-                    self.local_log(f"REFUSED fill {ref} with {tok}: {why}")
+                    self.local_log(f"REFUSED fill {ref} with {secrets[0]}: {why}")
                     return self.emit(f"refused: {why}")
+                return self.emit(f"filled {ref} with {secrets[0]}")
             real = self.vault.rehydrate(val)
             self.local_log(f"fill {ref} <- {real!r}")
             self.br.fill(ref, real)
@@ -579,7 +602,7 @@ class Gateway:
             # same magnitude buckets as an export summary, or the guard refuses
             # its own status line once any of them reaches three digits
             return self.emit(
-                f"vault entries: {bucket(len(self.vault.rev))}\n"
+                f"vault entries: {bucket(self.vault.count())}\n"
                 f"local-LLM classifications: {bucket(len(self.clf.cache))} cached, "
                 f"{bucket(self.clf.calls)} this session in "
                 f"{bucket(self.clf.batches)} passes\n"
@@ -588,7 +611,10 @@ class Gateway:
                 f"egress blocks: {bucket(self.blocked)}\n"
                 f"verifier rejections: {bucket(self.rejected)}\n"
                 f"page prose words in the last view: {bucket(self.prose_words)}")
-        return f"unknown command: {cmd}"
+        # the model's own word echoed back is still an unverifiable word on the
+        # wire, and echoing input is how a page's text reaches a transcript by
+        # the side door. The answer says no without quoting anything.
+        return "refused: unknown command"
 
     def export(self, ref):
         """Follow a download link inside the browser; the file is written locally.
@@ -629,7 +655,7 @@ class Gateway:
             f"  (file contents were not read into this transcript)")
 
 
-def handle(gw, c, stop):
+def handle(gw, c, stop, local=False):
     """One connection, on its own thread.
 
     Telemetry commands (the __ prefix) deliberately skip the browser lock, so
@@ -643,14 +669,24 @@ def handle(gw, c, stop):
             c.sendall(b"bye")
             stop.set()
             return
+        diag = line.strip().startswith("__")
+        if diag and not local:
+            # the model's socket cannot reach the operator's diagnostics at all
+            gw.led.append("diag_refused", cmd=line.strip().split(" ")[0])
+            c.sendall(b"refused: that command is local-only")
+            return
         try:
-            if line.strip().startswith("__"):
+            if diag:
                 out = gw.do(line)
             else:
                 with gw.lock:
                     out = gw.do(line)
         except Exception:
             out = "error: " + traceback.format_exc(limit=2)[-400:]
+        if not diag:
+            # every byte that leaves for the model side, including errors and
+            # refusals, goes through the guard and the verifier here
+            out = gw.egress(out or "")
         c.sendall((out or "").encode())
     except (BrokenPipeError, ConnectionResetError):
         # the caller hung up early -- a shell pipeline ending in `head` does
@@ -663,25 +699,39 @@ def handle(gw, c, stop):
         except Exception: pass
 
 
-def serve():
-    gw = Gateway()
-    if os.path.exists(SOCK): os.unlink(SOCK)
+def _listen(path, mode=0o600):
+    if os.path.exists(path): os.unlink(path)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    srv.bind(SOCK); srv.listen(16)
+    srv.bind(path)
+    os.chmod(path, mode)
+    srv.listen(16)
+    return srv
+
+
+def serve():
+    import selectors
+    gw = Gateway()
+    model, loc = _listen(SOCK), _listen(LOCAL_SOCK)
+    sel = selectors.DefaultSelector()
+    sel.register(model, selectors.EVENT_READ, False)
+    sel.register(loc, selectors.EVENT_READ, True)
     stop = threading.Event()
     print("gateway ready", flush=True)
     while not stop.is_set():
         try:
-            c, _ = srv.accept()
+            for key, _ in sel.select(timeout=1):
+                c, _a = key.fileobj.accept()
+                threading.Thread(target=handle, args=(gw, c, stop, key.data),
+                                 daemon=True).start()
         except OSError:
             break
-        threading.Thread(target=handle, args=(gw, c, stop), daemon=True).start()
     gw.br.close()
+    gw.vault.close()
 
 
-def client(line):
+def client(line, sock=None):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    s.connect(SOCK); s.sendall(line.encode())
+    s.connect(sock or SOCK); s.sendall(line.encode())
     buf = b""
     while True:
         d = s.recv(65536)
@@ -692,4 +742,5 @@ def client(line):
 
 if __name__ == "__main__":
     if sys.argv[1:2] == ["serve"]: serve()
+    elif sys.argv[1:2] == ["local"]: client(" ".join(sys.argv[2:]), LOCAL_SOCK)
     else: client(" ".join(sys.argv[1:]))

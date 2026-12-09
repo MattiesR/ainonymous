@@ -266,9 +266,14 @@ def scrub_cohort(values, vault, clf):
 
 
 def _cohort_kind(vals, vault):
-    """The kind already assigned to this slot's other members."""
+    """The kind already assigned to this slot's other members.
+
+    Asked of the vault one value at a time on purpose: the earlier version
+    iterated vault.fwd here, which meant the encoder held the whole plaintext
+    map in order to answer a question about one column.
+    """
     for v in vals:
-        for (kind, real), tok in vault.fwd.items():
-            if real == v.strip() and kind != "SECRET":
-                return kind
+        kind = vault.kind_of(v)
+        if kind:
+            return kind
     return None

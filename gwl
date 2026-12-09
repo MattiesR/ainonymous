@@ -1,0 +1,5 @@
+#!/bin/sh
+# Operator-only channel: the diagnostics the model must never reach.
+# A different socket, not a different prefix -- see gateway/gw.py.
+D=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+exec "$D/.venv/bin/python" "$D/gateway/gw.py" local "$@"

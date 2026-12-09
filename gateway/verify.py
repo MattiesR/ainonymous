@@ -58,7 +58,12 @@ LEXICON = {
     "!!", "EGRESS", "BLOCKED", "--", "gateway", "refused", "emit", "view.",
     "plaintext", "present", "for", "unredacted", "chars)", "(", ")",
     "permitted", "on", "origin", "may", "only", "typed", "nominated",
-    "field(s);", "it", "element",
+    "field(s);", "it", "element", "one",
+    # the vault refuses in its own voice now, and those refusals are egress
+    # too: moving the check to the point where bytes leave immediately found
+    # that refusal messages had never been verified at all
+    "credential", "holds", "bound", "named", "fields,", "and", "has", "check",
+    "its", "own,", "inside", "other", "command", "local-only", "answering",
 }
 
 TOKEN = re.compile(r"^\[(?:SECRET_[A-Z0-9_]+|[A-Z][A-Z0-9_]{1,24}_\d{3,})\]$")

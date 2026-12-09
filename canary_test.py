@@ -17,6 +17,12 @@ CANARIES = os.path.join(ROOT, "experiments", "canaries.json")
 EGRESS = os.path.join(ROOT, "logs", "egress.log")
 PY = os.path.join(ROOT, ".venv", "bin", "python")
 ORIGIN = "http://127.0.0.1:8798"
+# Its own socket set, so a canary run can never be answered by -- or leave its
+# vault behind in -- a gateway the operator happens to have running.
+RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+SOCKS = {"GW_SOCK": os.path.join(RUN, "canary-gw.sock"),
+         "GW_LOCAL_SOCK": os.path.join(RUN, "canary-gw-local.sock"),
+         "VAULT_SOCK": os.path.join(RUN, "canary-vault.sock")}
 
 # Crossing here is an accepted disclosure: the model cannot navigate without
 # the application's own path vocabulary, and query keys name fields, not values.
@@ -24,7 +30,9 @@ ACCEPTED = {"href_path"}
 
 
 def run(cmd, **kw):
-    return subprocess.run(cmd, shell=True, capture_output=True, text=True, **kw)
+    env = dict(os.environ, **SOCKS) if "--serve" in sys.argv else dict(os.environ)
+    return subprocess.run(cmd, shell=True, capture_output=True, text=True,
+                          env=env, **kw)
 
 
 def main():
@@ -39,7 +47,10 @@ def main():
         procs.append(subprocess.Popen([PY, "experiments/canary_app.py"], cwd=ROOT,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         time.sleep(1.5)
-        env = dict(os.environ, TARGET_ORIGIN=ORIGIN)
+        for sk in SOCKS.values():
+            try: os.unlink(sk)
+            except OSError: pass
+        env = dict(os.environ, TARGET_ORIGIN=ORIGIN, **SOCKS)
         procs.append(subprocess.Popen([PY, "gateway/gw.py", "serve"], cwd=ROOT, env=env,
                                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL))
         time.sleep(6)
@@ -49,7 +60,7 @@ def main():
     # the manifest of the COLD render: by the second render every string is
     # cached, so there is legitimately nothing left to prewarm and asserting
     # there would be asserting the wrong thing
-    cold = json.loads(run(f"cd {ROOT} && ./gwc __manifest").stdout or "{}")
+    cold = json.loads(run(f"cd {ROOT} && ./gwl __manifest").stdout or "{}")
     run(f"cd {ROOT} && ./gwc view")
     egress = open(EGRESS).read() if os.path.exists(EGRESS) else ""
 
@@ -80,7 +91,7 @@ def main():
     # invisible in the output -- that is how `self._raw = scrub is not
     # self.scrub` skipped the prewarm pass and the slot cohorts for days with
     # every suite green. These are asserted, not just printed.
-    warm = json.loads(run(f"cd {ROOT} && ./gwc __manifest").stdout or "{}")
+    warm = json.loads(run(f"cd {ROOT} && ./gwl __manifest").stdout or "{}")
     print()
     print("control-execution manifest (cold render / warm render)")
     for k in sorted(set(cold) | set(warm)):
@@ -108,6 +119,13 @@ def main():
 
     for p in procs:
         p.terminate()
+    # the gateway spawns the vault daemon as a child; terminating the gateway
+    # leaves it holding the socket, and the next run would attach to a vault
+    # full of the previous run's values
+    pidf = SOCKS["VAULT_SOCK"] + ".pid"
+    if os.path.exists(pidf):
+        try: os.kill(int(open(pidf).read().strip()), 15)
+        except (OSError, ValueError): pass
     return 1 if leaks else 0
 
 

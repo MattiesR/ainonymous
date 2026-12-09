@@ -4,6 +4,8 @@
 #   left   127.0.0.1:8710  pass-through to the app: browse here
 #   right  127.0.0.1:8714  what Claude sees, follows the left window, display only
 #   gw     unix socket     the gateway the remote model drives with ./gwc
+#   vault  unix socket     the pseudonym map and the audit ledger, own process
+#                          (started by the gateway; ./gwl is the operator side)
 #   viewer 127.0.0.1:8712  text split screen (optional second view)
 #
 #   --warm   keep the classifier cache (fast, but revisits are pre-judged)
@@ -11,10 +13,11 @@
 cd "$(dirname "$0")"
 PY=./.venv/bin/python
 [ -x "$PY" ] || { echo "no venv yet -- run ./setup.sh first"; exit 1; }
-for f in logs/*.pid; do [ -f "$f" ] && kill "$(cat "$f")" 2>/dev/null; rm -f "$f"; done
+./stop.sh >/dev/null
 sleep 1
 if [ "$1" != "--warm" ]; then
-  rm -f logs/clf-cache.json logs/vault.json logs/decisions.jsonl logs/egress.log
+  rm -f logs/clf-cache.json logs/vault.json logs/decisions.jsonl logs/egress.log \
+        logs/ledger.jsonl logs/ledger.jsonl.key logs/ledger.jsonl.head
   echo "cold start: classifier cache and vault cleared"
 fi
 $PY app/bigapp.py       > logs/app.log    2>&1 & echo $! > logs/app.pid

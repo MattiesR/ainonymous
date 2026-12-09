@@ -50,21 +50,46 @@ SNAPSHOT_JS = r"""
 })()
 """
 
+def _page_ws(port, tries=100):
+    for _ in range(tries):
+        try:
+            tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{port}/json/list"))
+            page = [t for t in tabs if t["type"] == "page"]
+            if page:
+                return page[0]["webSocketDebuggerUrl"]
+        except Exception:
+            pass
+        time.sleep(0.2)
+    return None
+
+
 class Browser:
+    @classmethod
+    def attach(cls, port=None):
+        """A second DevTools connection to a browser someone else launched.
+
+        The vault uses this: it types credentials into the page itself, so the
+        encoder never holds them. CDP allows several clients on one target, and
+        each gets its own websocket, so the two drivers do not share state.
+        """
+        port = port or PORT
+        self = cls.__new__(cls)
+        self.proc = None
+        ws_url = _page_ws(port, tries=150)
+        if not ws_url:
+            raise RuntimeError("no Chromium to attach to")
+        self.ws = websocket.create_connection(ws_url, timeout=30)
+        self.id = 0
+        self.cmd("Runtime.enable")
+        return self
+
     def __init__(self, user_dir):
         self.proc = subprocess.Popen(
             [CHROME, "--headless=new", f"--remote-debugging-port={PORT}",
              f"--user-data-dir={user_dir}", "--no-first-run", "--no-default-browser-check",
              "--disable-gpu", "about:blank"],
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
-        ws_url = None
-        for _ in range(100):
-            try:
-                tabs = json.load(urllib.request.urlopen(f"http://127.0.0.1:{PORT}/json/list"))
-                page = [t for t in tabs if t["type"] == "page"]
-                if page: ws_url = page[0]["webSocketDebuggerUrl"]; break
-            except Exception: pass
-            time.sleep(0.2)
+        ws_url = _page_ws(PORT)
         if not ws_url: raise RuntimeError("could not reach Chromium over CDP")
         self.ws = websocket.create_connection(ws_url, timeout=30)
         self.id = 0
@@ -131,6 +156,7 @@ class Browser:
         try: self.ws.close()
         except Exception: pass
         try:
-            self.proc.terminate()      # a snap wrapper may own the real process
+            if self.proc:               # an attached driver launched nothing
+                self.proc.terminate()   # a snap wrapper may own the real process
         except (PermissionError, ProcessLookupError):
             pass

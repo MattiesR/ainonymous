@@ -92,6 +92,20 @@ class Vault:
             self._known_n = len(self.rev)
         return self._known.get(real)
 
+    def kind_of(self, real):
+        """The kind already assigned to this exact value, if any.
+
+        Lets a caller ask "what is this slot's other members' kind?" without
+        being handed the vault's plaintext to iterate over -- the reason this
+        exists is that the cohort rule used to walk fwd.items() from the
+        encoder, which is the one process that should never hold plaintext.
+        """
+        real = (real or "").strip()
+        for (kind, r), tok in self.fwd.items():
+            if r.strip() == real and kind != "SECRET":
+                return kind
+        return None
+
     def substitute_known(self, text):
         """Replace any value the vault already holds, wherever it appears
         inside text. A string can be judged chrome as a whole while still
@@ -148,6 +162,23 @@ class Vault:
             if sh:
                 idx.setdefault(sh, (kind, tok))
         self._shape_cache, self._shape_n = idx, len(self.rev)
+        return idx
+
+    def signatures(self, lo=3, hi=24):
+        """{coarse signature -> (kind, token)} for the values held.
+
+        The 'did something cross verbatim that looks like a value we hold?'
+        audit needs this, and used to build it by iterating the plaintext map
+        in the encoder. Computed here, it answers the same question with
+        nothing but shapes and token names leaving the vault.
+        """
+        idx = {}
+        for (kind, real), tok in self.fwd.items():
+            r = (real or "").strip()
+            if kind == "SECRET" or not lo <= len(r) <= hi:
+                continue
+            sig = "".join("9" if c.isdigit() else "A" if c.isalpha() else c for c in r)
+            idx.setdefault(sig, (kind, tok))
         return idx
 
     def secrets(self):

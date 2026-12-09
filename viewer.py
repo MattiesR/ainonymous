@@ -12,8 +12,10 @@ remote model is never shown this page.
 import http.server, json, os, socket, socketserver, urllib.parse
 
 PORT = 8712
-SOCK = os.environ.get("GW_SOCK",
-       os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "privacy-gw.sock"))
+# the operator's socket: the watch window shows the real page, which the
+# model's socket refuses to serve
+SOCK = os.environ.get("GW_LOCAL_SOCK",
+       os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "privacy-gw-local.sock"))
 
 def gw(line):
     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
