@@ -29,7 +29,7 @@ VSOCK = os.path.join(TMP, "verify.sock")
 SCHEMA = os.path.join(TMP, "schema.json")
 
 os.environ.update(VAULT_SOCK=VAULT, VERIFY_SOCK=VSOCK,
-                  LEDGER_PATH=os.path.join(TMP, "ledger.jsonl"),
+                  VAULT_PATH=os.path.join(TMP, "vault.json"), LEDGER_PATH=os.path.join(TMP, "ledger.jsonl"),
                   SCHEMA_PATH=SCHEMA, VOCAB_PATH=os.path.join(TMP, "vocab.json"),
                   PENDING_PATH=os.path.join(TMP, "pending.json"),
                   TARGET_ORIGIN="http://127.0.0.1:8711",
@@ -100,6 +100,19 @@ check("writing the word into schema.json changes nothing", not ok,
       "the vault's answer is the authority")
 text, ok, rep = ver.check("[e3] td  Ingrid Vandenberghe")
 check("and a name in that file still does not cross", not ok)
+
+print("\nthe operator's refusals outrank everything")
+import time
+REJ = os.path.join(TMP, "vocab-rejected.json")
+json.dump(["case_id"], open(REJ, "w"))
+os.utime(REJ, (time.time() + 1, time.time() + 1))
+text, ok = vault.consider("case_id", "HEADER", "/d/clinical")
+check("a word already approved can be withdrawn mid-session", not ok, text)
+check("and the vault drops it from the approved set",
+      "case_id" not in vault.approved())
+text, ok, rep = ver.check("[e1] th  case_id")
+check("so the verifier stops accepting it", not ok,
+      "no restart, no redeploy")
 
 vault.close()
 ver.close()

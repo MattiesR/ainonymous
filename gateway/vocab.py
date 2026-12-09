@@ -80,6 +80,7 @@ class Registry:
 
     Three ways a literal becomes crossable, in descending trust:
 
+      0. the operator put it in vocabulary-rejected.json (never, ever),
       1. the operator put it in vocabulary.json (always honoured),
       2. it is in SAFE_WORDS (shipped, reviewed here, not page-derived),
       3. it is machine-shaped AND has been seen in CORROBORATE distinct page
@@ -89,16 +90,47 @@ class Registry:
     have sighted them, so the operator can see what is being proposed and why.
     """
 
-    def __init__(self, approved_path, pending_path, strict=None, corroborate=None):
+    def __init__(self, approved_path, pending_path, strict=None,
+                 corroborate=None, rejected_path=None):
         self.approved_path = approved_path
         self.pending_path = pending_path
+        # The operator's refusals. A candidate the operator has looked at and
+        # said no to must not come back next week because the site showed it
+        # on a second page: a review that does not stick is a review that will
+        # be done again and then skipped.
+        self.rejected_path = rejected_path or (
+            os.path.splitext(approved_path)[0] + "-rejected.json")
         self.strict = STRICT if strict is None else strict
         self.corroborate = CORROBORATE if corroborate is None else corroborate
         self.approved = set(self._load(approved_path, []))
+        self.rejected = set(self._load(self.rejected_path, []))
+        self._stamp = self._mtimes()
         raw = self._load(pending_path, {})
         # tolerate the older list-shaped file
         self.pending = {k: [] for k in raw} if isinstance(raw, list) else {
             k: list(v) for k, v in raw.items()}
+
+    def _mtimes(self):
+        return tuple(os.path.getmtime(f) if os.path.exists(f) else 0
+                     for f in (self.approved_path, self.rejected_path))
+
+    def refresh(self):
+        """Re-read the operator's files if they changed under us.
+
+        The operator approves and rejects by editing those files (review.py),
+        which is the only way their authority can outrank the running
+        processes: the vault holds the registry, and nothing on the
+        model-facing side has an op that adds a word (§3.21). So the vault
+        watches the files instead of offering an approval API, and a decision
+        made during a session takes effect in that session.
+        """
+        stamp = self._mtimes()
+        if stamp == self._stamp:
+            return False
+        self.approved = set(self._load(self.approved_path, []))
+        self.rejected = set(self._load(self.rejected_path, []))
+        self._stamp = stamp
+        return True
 
     @staticmethod
     def _load(path, default):
@@ -114,12 +146,17 @@ class Registry:
         os.replace(tmp, path)
 
     def allows(self, s):
-        return (s or "").strip() in self.approved
+        s = (s or "").strip()
+        self.refresh()
+        return s in self.approved and s not in self.rejected
 
     def consider(self, s, detectors=None, context=None):
         """May this page-supplied literal cross verbatim?"""
         s = (s or "").strip()
         if not s:
+            return False
+        self.refresh()
+        if s in self.rejected:
             return False
         if s in self.approved:
             return True

@@ -86,5 +86,22 @@ check("  with the contexts that proposed it",
 r2.approved.add("Date of birth")
 check("operator may approve prose by hand", r2.allows("Date of birth"), True)
 
+# the operator's refusal is permanent, and it reaches a running registry
+r3 = Registry(os.path.join(d, "r-vocab.json"), os.path.join(d, "r-pending.json"))
+check("a machine-shaped literal earns approval",
+      any(r3.consider("batch_id", det, f"/p{i}") for i in range(3)), True)
+import json, time
+rej = os.path.join(d, "r-vocab-rejected.json")
+json.dump(["run_id"], open(rej, "w"))
+os.utime(rej, (time.time() + 1, time.time() + 1))   # make the change visible
+check("a refused literal never earns approval",
+      any(r3.consider("run_id", det, f"/p{i}") for i in range(4)), False)
+check("  and refusing it does not disturb what was approved",
+      r3.allows("batch_id"), True)
+json.dump(["run_id", "batch_id"], open(rej, "w"))
+os.utime(rej, (time.time() + 2, time.time() + 2))
+check("the operator may withdraw an approval mid-session",
+      r3.consider("batch_id", det, "/p9"), False)
+
 print(f"\n{'all vocabulary cases behaved as specified' if not fails else str(fails) + ' FAILED'}")
 sys.exit(1 if fails else 0)

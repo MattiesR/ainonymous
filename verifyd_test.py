@@ -28,7 +28,8 @@ LED = os.path.join(TMP, "ledger.jsonl")
 # ones adds a second writer to a single-writer chain, and an empty schema is
 # also the honest starting point for a whitelist test
 env = dict(os.environ, VAULT_SOCK=VAULT, VERIFY_SOCK=VSOCK,
-           LEDGER_PATH=LED, SCHEMA_PATH=os.path.join(TMP, "schema.json"),
+           VAULT_PATH=os.path.join(TMP, "vault.json"),
+                  LEDGER_PATH=LED, SCHEMA_PATH=os.path.join(TMP, "schema.json"),
            VOCAB_PATH=os.path.join(TMP, "vocabulary.json"),
            TARGET_ORIGIN="http://127.0.0.1:8711")
 os.environ.update(env)
@@ -56,9 +57,11 @@ check("it is answering", bool(st), f"lexicon {st.get('lexicon')} words")
 check("it fetched the pseudonyms from the vault itself",
       st.get("tokens", 0) >= 1, f"{st.get('tokens')} token(s)")
 
-clean = f"[e1] link  '«Home»'  -> /[PATHSEG_001]\n[e2] td  {tok}"
+seg = vault.token_for("PATHSEG", "clinical")
+clean = f"[e1] link  '«Home»'  -> /{seg}\n[e2] td  {tok}"
 text, ok, rep = ver.check(clean)
-check("a clean message passes", ok and text == clean)
+check("a clean message passes", ok and text == clean,
+      "" if ok else f"refused: {(rep or {}).get('problems')}")
 
 dirty = "[e2] td  Ingrid Vandenberghe"
 text, ok, rep = ver.check(dirty)

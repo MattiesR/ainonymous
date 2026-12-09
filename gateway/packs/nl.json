@@ -1,0 +1,21 @@
+{
+ "name": "nl",
+ "description": "Netherlands. The BSN is the reason this pack needs validators: a bare nine-digit number cannot be redacted on sight without destroying every order number on the page, and the eleven-test tells the two apart.",
+ "detectors": [
+  {"kind": "NL_BSN",
+   "pattern": "\\b\\d{9}\\b",
+   "validator": "mod11_bsn",
+   "examples": ["123456782"],
+   "counter": ["123456789", "100000001"]},
+
+  {"kind": "NL_POST",
+   "pattern": "\\b[1-9]\\d{3}\\s?[A-Z]{2}\\b",
+   "examples": ["1012 AB", "3511LN"],
+   "counter": ["2000", "CSV EXPORT"]},
+
+  {"kind": "NL_PHONE",
+   "pattern": "(?<![\\w+])(?:\\+31\\s?|0)6[\\s-]?\\d{8}\\b",
+   "examples": ["+31 6 12345678", "06-12345678"],
+   "counter": ["0612345"]}
+ ]
+}

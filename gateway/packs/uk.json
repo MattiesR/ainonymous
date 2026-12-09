@@ -1,0 +1,27 @@
+{
+ "name": "uk",
+ "description": "United Kingdom. The NHS number is the case where a validator earns its place twice: the pattern is three groups of digits, which matches a great many ordinary numbers, and the mod-11 check removes almost all of them.",
+ "detectors": [
+  {"kind": "UK_NINO",
+   "pattern": "\\b[A-CEGHJ-PR-TW-Z]{2}\\s?\\d{2}\\s?\\d{2}\\s?\\d{2}\\s?[A-D]\\b",
+   "note": "The valid prefixes exclude D, F, I, Q, U and V -- which is why the first example here was wrong and the pack test said so. A vector copied from memory is a guess wearing a test's clothes.",
+   "examples": ["AB 12 34 56 C", "AB123456C"],
+   "counter": ["CSV", "AB1234567", "QQ123456C"]},
+
+  {"kind": "UK_NHS",
+   "pattern": "\\b\\d{3}[ -]?\\d{3}[ -]?\\d{4}\\b",
+   "validator": "nhs",
+   "examples": ["943 476 5919", "9434765919"],
+   "counter": ["943 476 5918", "123 456 7890"]},
+
+  {"kind": "UK_POST",
+   "pattern": "\\b[A-Z]{1,2}\\d[A-Z\\d]?\\s?\\d[A-Z]{2}\\b",
+   "examples": ["SW1A 1AA", "LS12AB"],
+   "counter": ["CSV", "Q1 2024"]},
+
+  {"kind": "UK_PHONE",
+   "pattern": "(?<![\\w+])(?:\\+44\\s?|0)7\\d{3}[\\s-]?\\d{6}\\b",
+   "examples": ["+44 7700 900123", "07700900123"],
+   "counter": ["0770090012"]}
+ ]
+}

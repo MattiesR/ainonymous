@@ -62,7 +62,7 @@ def main():
     if serve:
         for f in ("logs/vault.json", "logs/clf-cache.json", "logs/schema.json",
                   "logs/egress.log", "logs/vocabulary.json",
-                  "logs/schema-pending.json"):
+                  "logs/vocabulary-rejected.json", "logs/schema-pending.json"):
             try: os.unlink(os.path.join(ROOT, f))
             except OSError: pass
         procs.append(subprocess.Popen([PY, "experiments/canary_app.py"], cwd=ROOT,

@@ -51,7 +51,10 @@ import config                               # noqa: E402
 
 SOCK = os.environ.get("VAULT_SOCK",
     os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "privacy-vault.sock"))
-VAULT_F = os.path.join(ROOT, "logs", "vault.json")
+# Overridable, like the ledger's path and for the same reason: two suites were
+# quietly minting into the operator's live vault, and one of them only passed
+# because a pseudonym from a real browsing session happened to be in it.
+VAULT_F = os.environ.get("VAULT_PATH", os.path.join(ROOT, "logs", "vault.json"))
 SCHEMA_F = os.environ.get("SCHEMA_PATH", os.path.join(ROOT, "logs", "schema.json"))
 VOCAB_F = os.environ.get("VOCAB_PATH", os.path.join(ROOT, "logs", "vocabulary.json"))
 PENDING_F = os.environ.get("PENDING_PATH",
@@ -187,6 +190,20 @@ class VaultService:
         s = (text or "").strip()
         if not s:
             return {"approved": True, "text": "", "token": None}
+        # The operator's refusals come first, and they can withdraw a word that
+        # was approved earlier in the session. Without this the schema
+        # shortcut below would keep letting it through -- a withdrawal that
+        # only takes effect after a restart is not a withdrawal.
+        self.registry.refresh()
+        if s in self.registry.rejected:
+            if s in self.schema:
+                self.schema.discard(s)
+                self._save_schema()
+                if self.led:
+                    self.led.append("literal_withdrawn", chars=len(s),
+                                    value_digest=self.led.digest(s))
+            tok = self.v.token_for(kind, s)
+            return {"approved": False, "text": tok, "token": tok}
         if s in self.schema:
             return {"approved": True, "text": s, "token": None}
         if self.registry.consider(s, lambda x: bool(regex_hits(x)),
@@ -229,7 +246,12 @@ class VaultService:
             return self.consider(req["text"], req.get("kind") or "LITERAL",
                                  req.get("context"))
         if op == "approved":
-            return {"words": sorted(self.schema | self.registry.approved)}
+            # the refusals are subtracted here too, not only in consider: the
+            # verifier asks this question, and a withdrawal that the verifier
+            # does not hear about is not a withdrawal
+            self.registry.refresh()
+            return {"words": sorted((self.schema | self.registry.approved)
+                                    - self.registry.rejected)}
         if op == "registry":
             return {"approved": len(self.registry.approved),
                     "pending": len(self.registry.pending)}

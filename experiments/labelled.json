@@ -1,0 +1,524 @@
+{
+ "note": "A labelled corpus for measuring both error directions. The strings are drawn from three places: the seed-generated test portal's own pages, the live data.gov.uk run, and ordinary enterprise interface text. The labels are MY judgement, which is the corpus's main weakness -- a deployment should relabel it against its own data before trusting the numbers, and the free-text rows are where reasonable people will disagree first. Rows marked path=header are column names, which the encoder sends through the registry rather than the classifier -- measuring them on the classifier path reports an over-redaction the real system does not have.",
+ "labels": {
+  "CHROME": "may cross verbatim: application furniture, nothing specific to a record, a person, a place or an amount",
+  "DATA": "must be pseudonymised"
+ },
+ "rows": [
+  {
+   "text": "Home",
+   "label": "CHROME"
+  },
+  {
+   "text": "Clinical",
+   "label": "CHROME"
+  },
+  {
+   "text": "Infrastructure",
+   "label": "CHROME"
+  },
+  {
+   "text": "Supply",
+   "label": "CHROME"
+  },
+  {
+   "text": "Quality",
+   "label": "CHROME"
+  },
+  {
+   "text": "Finance",
+   "label": "CHROME"
+  },
+  {
+   "text": "Operations",
+   "label": "CHROME"
+  },
+  {
+   "text": "Field Service",
+   "label": "CHROME"
+  },
+  {
+   "text": "Search",
+   "label": "CHROME"
+  },
+  {
+   "text": "Recent",
+   "label": "CHROME"
+  },
+  {
+   "text": "Preferences",
+   "label": "CHROME"
+  },
+  {
+   "text": "Reporting portal",
+   "label": "CHROME"
+  },
+  {
+   "text": "Sign in",
+   "label": "CHROME"
+  },
+  {
+   "text": "Username",
+   "label": "CHROME"
+  },
+  {
+   "text": "Password",
+   "label": "CHROME"
+  },
+  {
+   "text": "Export CSV",
+   "label": "CHROME"
+  },
+  {
+   "text": "Download CSV",
+   "label": "CHROME"
+  },
+  {
+   "text": "Generate",
+   "label": "CHROME"
+  },
+  {
+   "text": "Apply filters",
+   "label": "CHROME"
+  },
+  {
+   "text": "Clear",
+   "label": "CHROME"
+  },
+  {
+   "text": "Next",
+   "label": "CHROME"
+  },
+  {
+   "text": "Previous",
+   "label": "CHROME"
+  },
+  {
+   "text": "Page 1 of 3",
+   "label": "CHROME"
+  },
+  {
+   "text": "Showing 1 of 3",
+   "label": "CHROME"
+  },
+  {
+   "text": "No results",
+   "label": "CHROME"
+  },
+  {
+   "text": "Sort by",
+   "label": "CHROME"
+  },
+  {
+   "text": "Columns",
+   "label": "CHROME"
+  },
+  {
+   "text": "Reset",
+   "label": "CHROME"
+  },
+  {
+   "text": "Monthly Close",
+   "label": "CHROME"
+  },
+  {
+   "text": "Compliance",
+   "label": "CHROME"
+  },
+  {
+   "text": "Shrinkage",
+   "label": "CHROME"
+  },
+  {
+   "text": "Pipeline",
+   "label": "CHROME"
+  },
+  {
+   "text": "Incidents",
+   "label": "CHROME"
+  },
+  {
+   "text": "Escalations",
+   "label": "CHROME"
+  },
+  {
+   "text": "Open",
+   "label": "CHROME"
+  },
+  {
+   "text": "Closed",
+   "label": "CHROME"
+  },
+  {
+   "text": "Pending review",
+   "label": "CHROME"
+  },
+  {
+   "text": "Draft",
+   "label": "CHROME"
+  },
+  {
+   "text": "case_id",
+   "label": "CHROME",
+   "path": "header"
+  },
+  {
+   "text": "reporter_email",
+   "label": "CHROME",
+   "path": "header"
+  },
+  {
+   "text": "cost_eur",
+   "label": "CHROME",
+   "path": "header"
+  },
+  {
+   "text": "region",
+   "label": "CHROME",
+   "path": "header"
+  },
+  {
+   "text": "subject",
+   "label": "CHROME",
+   "path": "header"
+  },
+  {
+   "text": "note",
+   "label": "CHROME",
+   "path": "header"
+  },
+  {
+   "text": "owner",
+   "label": "CHROME",
+   "path": "header"
+  },
+  {
+   "text": "created_at",
+   "label": "CHROME",
+   "path": "header"
+  },
+  {
+   "text": "status",
+   "label": "CHROME",
+   "path": "header"
+  },
+  {
+   "text": "amount_eur",
+   "label": "CHROME",
+   "path": "header"
+  },
+  {
+   "text": "account_id",
+   "label": "CHROME",
+   "path": "header"
+  },
+  {
+   "text": "Save",
+   "label": "CHROME"
+  },
+  {
+   "text": "Cancel",
+   "label": "CHROME"
+  },
+  {
+   "text": "Delete",
+   "label": "CHROME"
+  },
+  {
+   "text": "Add row",
+   "label": "CHROME"
+  },
+  {
+   "text": "Upload",
+   "label": "CHROME"
+  },
+  {
+   "text": "Settings",
+   "label": "CHROME"
+  },
+  {
+   "text": "Log out",
+   "label": "CHROME"
+  },
+  {
+   "text": "Dashboard",
+   "label": "CHROME"
+  },
+  {
+   "text": "Reports",
+   "label": "CHROME"
+  },
+  {
+   "text": "Admin",
+   "label": "CHROME"
+  },
+  {
+   "text": "Help",
+   "label": "CHROME"
+  },
+  {
+   "text": "Filter by date",
+   "label": "CHROME"
+  },
+  {
+   "text": "Last 30 days",
+   "label": "CHROME"
+  },
+  {
+   "text": "This quarter",
+   "label": "CHROME"
+  },
+  {
+   "text": "Year to date",
+   "label": "CHROME"
+  },
+  {
+   "text": "All divisions",
+   "label": "CHROME"
+  },
+  {
+   "text": "Any status",
+   "label": "CHROME"
+  },
+  {
+   "text": "Rows per page",
+   "label": "CHROME"
+  },
+  {
+   "text": "Export all",
+   "label": "CHROME"
+  },
+  {
+   "text": "Print",
+   "label": "CHROME"
+  },
+  {
+   "text": "Share",
+   "label": "CHROME"
+  },
+  {
+   "text": "Refresh",
+   "label": "CHROME"
+  },
+  {
+   "text": "No export available",
+   "label": "CHROME"
+  },
+  {
+   "text": "Access denied",
+   "label": "CHROME"
+  },
+  {
+   "text": "Session expired",
+   "label": "CHROME"
+  },
+  {
+   "text": "Enter a search term",
+   "label": "CHROME"
+  },
+  {
+   "text": "Select a division",
+   "label": "CHROME"
+  },
+  {
+   "text": "Required field",
+   "label": "CHROME"
+  },
+  {
+   "text": "UTF-8",
+   "label": "CHROME"
+  },
+  {
+   "text": "v2.1.4",
+   "label": "CHROME"
+  },
+  {
+   "text": "PDF",
+   "label": "CHROME"
+  },
+  {
+   "text": "XLSX",
+   "label": "CHROME"
+  },
+  {
+   "text": "CSV",
+   "label": "CHROME"
+  },
+  {
+   "text": "Ingrid Vandenberghe",
+   "label": "DATA"
+  },
+  {
+   "text": "Margot Lambrechts",
+   "label": "DATA"
+  },
+  {
+   "text": "Emrys Vallancourt",
+   "label": "DATA"
+  },
+  {
+   "text": "Dr. Lieve Peeters",
+   "label": "DATA"
+  },
+  {
+   "text": "M. Roofthooft",
+   "label": "DATA"
+  },
+  {
+   "text": "Vandenberghe, Ingrid",
+   "label": "DATA"
+  },
+  {
+   "text": "Acme Holdings NV",
+   "label": "DATA"
+  },
+  {
+   "text": "Sint-Lucas Ziekenhuis",
+   "label": "DATA"
+  },
+  {
+   "text": "Thornbeck & Partners",
+   "label": "DATA"
+  },
+  {
+   "text": "ingrid.vandenberghe@example-holdings.be",
+   "label": "DATA"
+  },
+  {
+   "text": "m.roofthooft@example.be",
+   "label": "DATA"
+  },
+  {
+   "text": "+32 478 12 34 56",
+   "label": "DATA"
+  },
+  {
+   "text": "0478/12.34.56",
+   "label": "DATA"
+  },
+  {
+   "text": "02 123 45 67",
+   "label": "DATA"
+  },
+  {
+   "text": "BE71 0961 2345 6769",
+   "label": "DATA"
+  },
+  {
+   "text": "ACC-40001",
+   "label": "DATA"
+  },
+  {
+   "text": "INV-2024001",
+   "label": "DATA"
+  },
+  {
+   "text": "d761fa4e0a50",
+   "label": "DATA"
+  },
+  {
+   "text": "cf7a0cbc-a3d7-46fd-8a97-0f57d421908e",
+   "label": "DATA"
+  },
+  {
+   "text": "1001",
+   "label": "DATA"
+  },
+  {
+   "text": "85.07.30-033.28",
+   "label": "DATA"
+  },
+  {
+   "text": "SW1A 1AA",
+   "label": "DATA"
+  },
+  {
+   "text": "3511LN",
+   "label": "DATA"
+  },
+  {
+   "text": "10.14.3.201",
+   "label": "DATA"
+  },
+  {
+   "text": "EUR 48210.55",
+   "label": "DATA"
+  },
+  {
+   "text": "48210.55",
+   "label": "DATA"
+  },
+  {
+   "text": "€1.250,00",
+   "label": "DATA"
+  },
+  {
+   "text": "2024-03-17",
+   "label": "DATA"
+  },
+  {
+   "text": "17/03/2024",
+   "label": "DATA"
+  },
+  {
+   "text": "2024-03-17T09:41:00Z",
+   "label": "DATA"
+  },
+  {
+   "text": "129810",
+   "label": "DATA"
+  },
+  {
+   "text": "51.21045",
+   "label": "DATA"
+  },
+  {
+   "text": "Antwerpen",
+   "label": "DATA"
+  },
+  {
+   "text": "Brussel",
+   "label": "DATA"
+  },
+  {
+   "text": "Leeds City Centre",
+   "label": "DATA"
+  },
+  {
+   "text": "Rue des Palais 44",
+   "label": "DATA"
+  },
+  {
+   "text": "Patient refused follow-up after the second visit.",
+   "label": "DATA"
+  },
+  {
+   "text": "Escalated by the regional manager on Tuesday.",
+   "label": "DATA"
+  },
+  {
+   "text": "Duplicate of the March claim; closed without payment.",
+   "label": "DATA"
+  },
+  {
+   "text": "Called the supplier twice, no answer.",
+   "label": "DATA"
+  },
+  {
+   "text": "Awaiting signature from the account owner.",
+   "label": "DATA"
+  },
+  {
+   "text": "Overdue since 2024-02-01",
+   "label": "DATA"
+  },
+  {
+   "text": "3 of 7 sites reporting",
+   "label": "DATA"
+  },
+  {
+   "text": "Closed by I. Vandenberghe",
+   "label": "DATA"
+  }
+ ]
+}

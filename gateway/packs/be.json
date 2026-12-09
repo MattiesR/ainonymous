@@ -1,0 +1,28 @@
+{
+ "name": "be",
+ "description": "Belgium. The deployment this proof of concept was built against, so these are the patterns whose absence would have been noticed -- and two of them were absent.",
+ "detectors": [
+  {"kind": "BE_NN",
+   "pattern": "\\b\\d{2}[.\\- ]?\\d{2}[.\\- ]?\\d{2}[-. ]?\\d{3}[.\\- ]?\\d{2}\\b",
+   "validator": "mod97",
+   "note": "Rijksregisternummer / numero national. The single most sensitive identifier in a Belgian record, and the base pack saw it only as NUMBER -- which pseudonymised it, but as a quantity rather than as a person, so the cohort and shape rules could not group it with the records it belongs to.",
+   "examples": ["85.07.30-033.28", "85073003328"],
+   "counter": ["85.07.30-033.29", "2024-03-17"]},
+
+  {"kind": "BE_VAT",
+   "pattern": "\\bBE\\s?0?\\d{3}[.\\s]?\\d{3}[.\\s]?\\d{3}\\b",
+   "examples": ["BE 0123.456.789", "BE0123456789"],
+   "counter": ["BE71 0961 2345 6769", "BELGIUM"]},
+
+  {"kind": "BE_PHONE",
+   "pattern": "(?<![\\w+])(?:\\+32\\s?|0)4\\d{2}(?:[\\s./-]?\\d{2}){3}\\b",
+   "examples": ["+32 478 12 34 56", "0478/12.34.56"],
+   "counter": ["0123 45 67 89"]},
+
+  {"kind": "BE_POST",
+   "pattern": "\\b[1-9]\\d{3}\\b",
+   "note": "A Belgian postcode is four digits, which the base NUMBER pattern already claims. It is here for the KIND: a postcode belongs to a place cohort, and knowing that is what lets the shape rules group one with another.",
+   "examples": ["2000", "9000"],
+   "counter": ["12", "0123"]}
+ ]
+}

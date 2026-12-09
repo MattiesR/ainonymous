@@ -1,0 +1,57 @@
+{
+ "name": "common",
+ "description": "Identifier families that appear in enterprise applications regardless of country: machine identifiers, timestamps, payment instruments, coordinates. Every check-digit vector in here was verified against the validator rather than copied from memory.",
+ "detectors": [
+  {"kind": "UUID",
+   "pattern": "\\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\\b",
+   "note": "Found by the live-site run: data.gov.uk puts a dataset UUID in the download path, and the path renderer had to pseudonymise it as an opaque segment because nothing recognised it as an identifier.",
+   "examples": ["cf7a0cbc-a3d7-46fd-8a97-0f57d421908e"],
+   "counter": ["case_id", "2024-03-17"]},
+
+  {"kind": "HEXID",
+   "pattern": "\\b[0-9a-f]{10,}\\b",
+   "note": "Export tokens, object ids, content hashes. Ten hex characters or more, lower case only: upper-case hex of this length is usually a word in a heading.",
+   "examples": ["d761fa4e0a50", "52e88b4f1c0d9a"],
+   "counter": ["decade", "facade", "abc123"]},
+
+  {"kind": "IBAN_V",
+   "pattern": "\\b[A-Z]{2}\\d{2}[A-Z0-9 ]{10,32}\\b",
+   "validator": "iban",
+   "note": "The validated variant: a wider candidate pattern than base's, made safe by the mod-97 check. Base keeps its unvalidated version because a missed account number is worse than an extra pseudonym.",
+   "examples": ["GB82 WEST 1234 5698 7654 32", "DE89 3704 0044 0532 0130 00"],
+   "counter": ["GB82 WEST 1234 5698 7654 31", "CSV EXPORT 2024"]},
+
+  {"kind": "CARD",
+   "pattern": "\\b(?:\\d[ -]?){12,18}\\d\\b",
+   "validator": "luhn",
+   "examples": ["4111 1111 1111 1111", "4111111111111111"],
+   "counter": ["4111 1111 1111 1112", "1234 5678 9012 3456"]},
+
+  {"kind": "TIMESTAMP",
+   "pattern": "\\b\\d{4}-\\d{2}-\\d{2}[T ]\\d{2}:\\d{2}(?::\\d{2})?(?:Z|[+-]\\d{2}:?\\d{2})?\\b",
+   "examples": ["2024-03-17T09:41:00Z", "2024-03-17 09:41"],
+   "counter": ["09:41", "2024-03-17"]},
+
+  {"kind": "DATE_DMY",
+   "pattern": "\\b(?:0?[1-9]|[12]\\d|3[01])[/.](?:0?[1-9]|1[0-2])[/.](?:19|20)\\d{2}\\b",
+   "note": "A local date format the ISO-only base pack missed entirely. This is the clearest argument for packs: which date formats a deployment writes is a property of the deployment.",
+   "examples": ["17/03/2024", "1.3.2024"],
+   "counter": ["17/03", "13/13/2024", "v2.1.4"]},
+
+  {"kind": "IPV4",
+   "pattern": "\\b(?:(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\.){3}(?:25[0-5]|2[0-4]\\d|1\\d\\d|[1-9]?\\d)\\b",
+   "examples": ["10.14.3.201", "192.168.0.1"],
+   "counter": ["1.2.3", "999.1.1.1", "v2.1.4"]},
+
+  {"kind": "MAC",
+   "pattern": "\\b(?:[0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}\\b",
+   "examples": ["3c:22:fb:1a:9d:04"],
+   "counter": ["09:41:00"]},
+
+  {"kind": "COORD",
+   "pattern": "-?\\b\\d{1,3}\\.\\d{4,}\\b",
+   "note": "A latitude or longitude identifies a place, and a place identifies a person often enough. Four decimals is roughly eleven metres.",
+   "examples": ["51.21045", "-0.12764"],
+   "counter": ["48210.55", "2.1"]}
+ ]
+}
