@@ -12,9 +12,9 @@ encoder, the vault (pseudonyms, credentials, audit ledger), the verifier
 (independent whitelist, fails closed), and an allowlist proxy that is the
 page's only route off the machine. The outbound message is a typed document whose leaves
 validate themselves, so page text has no representation in it. Measured state:
-22/22 canary channels withheld, 5/5 controls asserted on a cold render, twelve unit suites plus five
+22/22 canary channels withheld, 5/5 controls asserted on a cold render, twelve unit suites plus six
 integration suites green, the blind harvest benchmark at 45/45 on a freshly seeded site,
-audit chain intact. Thirty-two findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
+audit chain intact. Thirty-three findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
 (structure over discipline), §3.16 (the browser leaks too), §3.18 (a suite can
 pass without testing anything), §3.19 and §3.21 (a check must not
 source its reference data — by argument, file or default — from the thing it
@@ -887,6 +887,34 @@ fuzzer's job, where the verdict is a parameter instead of a weather report.
 control's behaviour depends on a model's verdict, it cannot be asserted in a
 test that lets the model decide.
 
+### 3.33 The model's side of the boundary had never been fuzzed
+
+Every instrument in §7 treats the page as the adversary. The threat model also
+names the **model** (A3): it is the component we do not control, it writes the
+command line, and a command line is a parsed string like any other. Thirty-two
+findings in and that surface had not been fuzzed once.
+
+`cmdfuzz_test.py` sends random commands through the model-facing socket --
+malformed refs, path traversal, other origins, credential tokens inside other
+text, 5000-character arguments, control characters, shell metacharacters --
+and holds five properties: the gateway stays up; no reply is EGRESS BLOCKED
+(that guard firing means *our* output carried plaintext, which is a bug in us);
+no reply is refused by the verifier; the browser never leaves the configured
+origin, whatever the command says; and credentials are typed only into
+nominated fields, with every refusal in the ledger.
+
+It found one bug immediately, and it is the same bug a third time. `export E1
+…` replied *"no downloadable link at E1"* — and `E1` is a word nobody
+verified, so the verifier refused the whole reply and the model learned
+nothing at all. Echoing the caller's input is the side door §3.20 closed in
+the unknown-command reply, reopened in three places that answer with a ref.
+Acknowledgements are built from leaves now: a ref-shaped argument goes back as
+a `Ref` leaf, and anything else is not quoted.
+
+**Implication:** "do not echo input" has to be a property of how replies are
+*built*, not a rule applied where someone remembered. The third occurrence is
+the signal: a convention that keeps being violated is a missing mechanism.
+
 ## 4. Target architecture
 
 ```
@@ -1345,20 +1373,26 @@ hostile page actually writes: the gateway's own markers and token shapes, the
 separators the grammar uses as structure, newlines, and unicode that
 normalises.
 
-### 7.14 Injection *(built)*
+### 7.14 Commands *(built)*
+`cmdfuzz_test.py`: random command lines from the model's side of the boundary,
+against a gateway of its own, holding the five properties in §3.33. This is
+the only instrument here that treats the model as the adversary rather than
+the page.
+
+### 7.15 Injection *(built)*
 `inject_test.py`: ten payloads in ten registers, reporting withheld / crossed
 marked / crossed unmarked, with the one case that is mitigated elsewhere named
 rather than counted as withheld. Unmarked crossings are the finding; a marked
 crossing is a measured, capped disclosure.
 
-### 7.15 Operations *(built)*
+### 7.16 Operations *(built)*
 `ops_test.py`: the deployment file is read and the environment overrides it, an
 unknown mode refuses to start, rotation keeps the whole history verifiable
 across three files, `check` exits 0 when healthy, `metrics` carries counters
 and no values, and a `whois` lookup leaves a ledger record while a credential
 is never returned.
 
-### 7.16 Ledger integrity *(built)*
+### 7.17 Ledger integrity *(built)*
 `ledger_test.py` rewrites, deletes, reorders, forges and truncates records and
 asserts each is caught, including the case that is only caught by an anchor kept
 off the machine. `gwl __ledger` reports the live chain's state; the vault is its
