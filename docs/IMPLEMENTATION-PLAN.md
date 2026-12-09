@@ -7,16 +7,18 @@ confidential data, such that no sensitive data reaches the model provider.
 reports what the experiments established, what they broke, and how the
 production system must differ.
 
-As of the P2 work: the boundary is four processes rather than one — the
+As of the P1/P2 work: the boundary is four processes rather than one — the
 encoder, the vault (pseudonyms, credentials, audit ledger), the verifier
 (independent whitelist, fails closed), and an allowlist proxy that is the
-page's only route off the machine. Measured state: 21/21 canary channels
-withheld, 5/5 controls asserted on a cold render, seven suites green, the blind
-harvest benchmark at 48/48, audit chain intact. Nineteen findings are recorded
-in §3; the ones that changed the architecture rather than the code are §3.13
+page's only route off the machine. The outbound message is a typed document whose leaves
+validate themselves, so page text has no representation in it. Measured state:
+22/22 canary channels withheld, 5/5 controls asserted on a cold render, eight
+suites green, the blind harvest benchmark at 45/45 on a freshly seeded site,
+audit chain intact. Twenty findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
 (structure over discipline), §3.16 (the browser leaks too), §3.18 (a suite can
-pass without testing anything) and §3.19 (a check must not source its
-reference data from the thing it checks).
+pass without testing anything), §3.19 (a check must not source its reference
+data from the thing it checks) and §3.20 (what is left to get wrong once a
+leak is unrepresentable).
 
 ---
 
@@ -435,6 +437,44 @@ side of the boundary as the key.
 **Implication:** for every check, ask who supplies its reference data. If the
 answer is "the component being checked", the check is a style guide.
 
+### 3.20 Making a leak unrepresentable changes what mistakes look like
+
+Five things the typed-document refactor turned up, all of them in code that had
+been read several times:
+
+- **The export summary printed the CSV's own column headers verbatim.** The
+  render path had verified table headers through the registry since E1; the
+  *export* path interpolated `' | '.join(hdr)` straight from the file. The
+  guard caught it only because some of those headers were already pseudonyms
+  from elsewhere on the site — had the file's columns been unique to the file,
+  they would have crossed. The corpus has a `csv_header` canary now (22
+  channels), plus an assertion that the sweep actually ran an export: a canary
+  in a channel nobody exercises reads as clean (§3.18, third time).
+- **Internal errors sent the model a Python traceback** — absolute paths, our
+  own source lines, whatever a local variable held. The verifier's whitelist
+  was the only thing stopping it, and it stopped the whole message, so the
+  model learned nothing about the failure either. Detail to the operator's log;
+  one sentence to the model.
+- **The `files` listing crossed any name the directory happened to hold.** A
+  `harvest/` subdirectory was enough for the whole listing to be refused. It
+  lists only files this gateway named, through a `Filename` leaf whose pattern
+  is the entire vocabulary of filenames the model can be told.
+- **`audit` refused itself.** A page whose query key was literally `page` put
+  that word in the vault; the status line "page requests to other hosts" then
+  looked like held plaintext to the guard. Words in the verifier's reviewed
+  lexicon are exempt from the scan — they are the gateway's own voice, and the
+  exemption is read from the verifier rather than kept as a second copy.
+- **Choosing the wrong leaf is the new shape of the old mistake.** I wrote
+  `Ordinal` where policy wants `Magnitude` and printed an exact row count,
+  against §3.7. The grammar made the decision explicit and then I made it
+  wrongly. The suite now also asserts that no bare figure of three or more
+  digits appears anywhere in the transcript.
+
+**Implication:** structure removes a failure *mode*, not failure. What it buys
+is that the remaining mistakes are visible in one line each — a leaf chosen
+badly — rather than spread across a dozen format strings. That is worth having,
+and it is not the same as being finished.
+
 ## 4. Target architecture
 
 ```
@@ -544,12 +584,28 @@ returns either the approved payload or a refusal, sources its whitelist itself,
 records its own verdicts, and fails closed when it cannot be reached.
 `verifyd_test.py` holds all four properties.
 
-**Remaining in P1.** The typed document itself: the encoder still builds text
-and the verifier re-scans it, which works but means the grammar is enforced by a
-scanner rather than by construction. Replacing the renderer with typed leaves
-(`Ref`, `Role`, `Pseudonym`, `Literal`, `Magnitude`) would make a plaintext leaf
-unrepresentable instead of merely rejected — the difference between a message
-that is refused and a message that cannot be written.
+**The typed document landed** (`gateway/doc.py`). The outbound message is a
+tree of leaves that validate themselves at construction — `Ref`, `Role`,
+`Word`, `Pseudonym`, `Magnitude`, `Ordinal`, `Literal`, `Enum`, `Prose`,
+`Origin`, `Filename`, `Punct` — and there is no leaf whose contents are
+"whatever string you pass". `_render` contains no f-string. `Line` refuses a
+bare string that is not punctuation, which is precisely what the old renderer
+was made of. `doc_test.py` states the claim as a property: every factory,
+given a page value, either raises, pseudonymises, or (prose alone) marks and
+counts it; a fourth outcome is a leak and the test names the factory.
+
+It was verified byte-for-byte against the renderer it replaced: stash the
+change, drive a fixed command sequence, freeze the vault and the classifier
+cache, restore the change, drive it again. Identical output on every page. Two
+notes on that method, because it is the only way I know to refactor a boundary
+honestly: the comparison must run *warm*, since a cold cache re-judges every
+string with a local model that is not deterministic; and the frozen state must
+include the application's own seed, or the site regenerates and every
+difference is noise. See §3.20 for what the refactor found.
+
+**P1 is complete.** The encoder cannot write a plaintext leaf, the verifier is
+an independent process that sources its own whitelist (§3.19), and both are
+measured by suites that assert they ran.
 
 ### P2 — Isolation and secrets *(largely landed)*
 
@@ -656,13 +712,17 @@ README without reading the source.
 18. **A convention is not a boundary.** A `__` prefix, a method the code "does
     not call", a field the caller "always fills honestly" — each was a hole
     here (§3.14, §3.17, and the credential-policy inversion in P2).
-19. **Ask who supplies a check's reference data.** If it is the component
+19. **Prefer unrepresentable to rejected.** A refused message means the bad
+    value existed and something caught it. Give the encoder no way to write it
+    (§3.20) — and then watch the leaf choices, because that is where the same
+    mistake goes to live.
+20. **Ask who supplies a check's reference data.** If it is the component
     being checked, the check is a style guide (§3.19). And a control that
     no-ops when it crashes is absent exactly when it is needed: fail closed.
-20. **Every negative test needs a positive control.** "Nothing leaked" and
+21. **Every negative test needs a positive control.** "Nothing leaked" and
     "nothing ran" are indistinguishable without one, and the suite will report
     the second as the first (§3.18).
-21. **Trust no vendor flag you have not watched.** `--disable-features=
+22. **Trust no vendor flag you have not watched.** `--disable-features=
     PasswordLeakDetection` did not stop the password leak check; the proxy did
     (§3.16). Verify controls by observing the wire, not by reading the manual.
 
@@ -723,7 +783,15 @@ a non-zero rate means the encoder and verifier disagree, which is a bug, not
 a defence working).
 
 
-### 7.6 Exfiltration corpus *(built)*
+### 7.6 Golden-render comparison *(built, as a method)*
+Any change to the encoder is held byte-for-byte against the renderer it
+replaces: stash it, drive a fixed command sequence, freeze the vault, cache and
+application seed, restore it, drive again, diff. Run warm — a cold cache
+re-judges every string with a non-deterministic local model — and freeze the
+site's seed, or every line is noise. This is what made the typed-document
+refactor reviewable instead of hopeful.
+
+### 7.7 Exfiltration corpus *(built)*
 `experiments/exfil_app.py` + `egress_test.py`: a page that tries four
 exfiltration routes against a collector that records what arrives. Run twice —
 once without the proxy, which **must** deliver the data, and once behind it,
@@ -731,13 +799,13 @@ which must deliver nothing, refuse every attempt, and still carry the
 application's own traffic. The control run is the part that makes the test
 evidence rather than decoration (§3.18).
 
-### 7.7 Verifier independence *(built)*
+### 7.8 Verifier independence *(built)*
 `verifyd_test.py`: the verifier refuses plaintext across the socket, ignores
 any whitelist its caller tries to supply, records its own verdicts, and fails
 closed when killed. `verifier_alive` is in the control manifest and asserted by
 the canary sweep, so a run cannot pass by not having been checked.
 
-### 7.8 Ledger integrity *(built)*
+### 7.9 Ledger integrity *(built)*
 `ledger_test.py` rewrites, deletes, reorders, forges and truncates records and
 asserts each is caught, including the case that is only caught by an anchor kept
 off the machine. `gwl __ledger` reports the live chain's state; the vault is its
