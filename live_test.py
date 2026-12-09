@@ -137,7 +137,12 @@ def main():
     # than in robots_test.py because this is where a real policy exists -- and
     # the first version of this feature raised an AttributeError on the way to
     # the refusal, so the refusal message arrived as a generic error.
-    rob = gw("__robots", SOCKS["GW_LOCAL_SOCK"])
+    # After a page timed out the gateway is still working on it -- it never
+    # heard that the client gave up -- so every further command queues behind
+    # the browser lock and times out too. The first version of this did
+    # exactly that and ended in a traceback instead of a report, which is the
+    # one thing a measurement harness must not do.
+    rob = "" if slow else gw("__robots", SOCKS["GW_LOCAL_SOCK"])
     probe = ""
     for line in rob.splitlines():
         if line.startswith("disallowed prefixes:"):
@@ -151,8 +156,11 @@ def main():
         # the sentence changed
         robots_enforced = MSG["robots"] in out
 
-    eg = gw("__egress", SOCKS["GW_LOCAL_SOCK"])
-    man = json.loads(gw("__manifest", SOCKS["GW_LOCAL_SOCK"]) or "{}")
+    try:
+        eg = gw("__egress", SOCKS["GW_LOCAL_SOCK"], t=30)
+        man = json.loads(gw("__manifest", SOCKS["GW_LOCAL_SOCK"], t=30) or "{}")
+    except (OSError, socket.timeout, ValueError):
+        eg, man = "(the gateway is still busy with the last page)", {}
     # the host, not the method: the first version of this captured "CONNECT"
     # and listed it as a host the page tried to reach
     hosts = sorted(set(re.findall(r"refused \w+ to (\S+)", eg)))
@@ -177,7 +185,8 @@ def main():
               + "   (cold cache: every string judged by the local model)")
     if slow:
         print(f"pages that timed out : {len(slow)}")
-    print(f"robots policy        : {rob.splitlines()[0] if rob else '(none)'}")
+    print(f"robots policy        : "
+          f"{rob.splitlines()[0] if rob else '(not asked: see above)'}")
     if probe:
         print(f"  probe {probe!r}: "
               + ("refused, as the site asked" if robots_enforced

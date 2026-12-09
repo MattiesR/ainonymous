@@ -22,6 +22,9 @@
  "per_occurrence": "0",
  "_per_occurrence": "1 gives every occurrence of a value its own pseudonym, so equality is hidden even within one page. The utility cost is severe: a column of six identical regions reads as six different ones.",
 
+ "classify": "sync",
+ "_classify": "sync asks the local model about every string it has not seen and waits; off never asks, and everything the detectors, the packs and the registry have not decided becomes a pseudonym. off costs 87% over-redaction on the reference corpus and zero leaks of either kind; sync costs 2% over-redaction and about half an hour for a 1,900-string page on a cold cache. Run ./provision.py --crawl either way: approved vocabulary is what makes off usable.",
+
  "robots": "1",
  "_robots": "Read the target's robots.txt and refuse to navigate where it tells automated clients not to go -- including rules written for AI clients by name, which a growing number of sites now write, and any Crawl-delay they ask for. Turn it off only for an application you own, and own that decision. The gateway decides, so nothing in the page or the transcript can talk the model past it.",
 

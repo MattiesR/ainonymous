@@ -14,7 +14,7 @@ page's only route off the machine. The outbound message is a typed document whos
 validate themselves, so page text has no representation in it. Measured state:
 22/22 canary channels withheld, 5/5 controls asserted on a cold render, twelve unit suites plus six
 integration suites green, the blind harvest benchmark at 45/45 on a freshly seeded site,
-audit chain intact. Thirty-six findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
+audit chain intact. Thirty-seven findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
 (structure over discipline), §3.16 (the browser leaks too), §3.18 (a suite can
 pass without testing anything), §3.19 and §3.21 (a check must not
 source its reference data — by argument, file or default — from the thing it
@@ -1073,6 +1073,49 @@ in a module that anything can import without pulling in a browser driver.
 **Implication:** the things a system says about itself are part of its output
 and deserve the same treatment as the rest -- one definition, one test, no
 prose duplicated between the code that says it and the test that checks it.
+
+### 3.37 A real page is 1,900 strings, and the wall is not where I thought
+
+The test portal has about 25 strings a page. One `gov.uk` listing page has
+**1,928 unique strings** the classifier would be asked about, and the local
+model judges them at **0.92s each** measured on this machine
+(`qwen3:8b`, `WORKERS=1`). That is **about half an hour for one page**, cold.
+
+So deny-by-default *by asking a model about every string* does not scale to a
+real page. Two consequences, one of them already built and one of them open:
+
+**`CLASSIFY=off` is now a mode, and it is defensible.** The central correction
+(§1) says the guarantee never rested on the classifier -- it is there to reduce
+over-redaction. An optimisation for utility can be switched off when its price
+is half an hour a page, leaving the detectors, the packs and the registry to
+decide and everything else to be a pseudonym. Measured on the labelled corpus:
+
+| | leaks | over-redaction | model calls |
+|---|---|---|---|
+| `classify=sync` | 0 deterministic / 1 classifier | 2 / 82 = 2% | one per new string |
+| `classify=off` | **0 / 0** | **71 / 82 = 87%** | none |
+
+Zero leaks of either kind, and a view in which almost nothing but the reviewed
+vocabulary is readable. That is the honest shape of the trade, and the way out
+of it is not the model: it is the registry and `provision.py`, because
+approved vocabulary makes `off` progressively more usable without ever asking
+a model at render time.
+
+**And the measurement found a second wall I had not suspected.** With
+`CLASSIFY=off` -- no model calls at all -- that page *still* does not render
+within ninety seconds. The encoder's own bookkeeping is super-linear in the
+number of strings on the page. Measured so far, per 1,900 strings on this
+filesystem: one fsync'd ledger record per minted pseudonym costs ~5s, the
+vault's full-map rewrite per mint ~3-6s, and the socket round trips ~8s.
+Those sum to about twenty seconds, so something else dominates and a profile
+is running.
+
+This is worth stating before the cause is known, because the shape of the
+finding is already clear and it is not the one I expected: **the local model
+was the obvious bottleneck and it is not the only one.** A design whose cost
+per string is fine at 25 strings a page can be unusable at 1,900, and the only
+way to know is to point it at something real -- which is exactly what §3.11
+said after the first live run, two of these walls ago.
 
 ## 4. Target architecture
 

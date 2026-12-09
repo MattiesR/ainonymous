@@ -99,6 +99,26 @@ PACKS = [p.strip() for p in
          str(setting("DETECTOR_PACKS", "detector_packs", "base")).split(",")
          if p.strip()]
 
+# Whether to ask the local model about a string at all.
+#
+#   sync  ask it, and wait. What every measurement in this document used.
+#   off   do not ask. Every string that the detectors, the registry and the
+#         packs have not decided becomes a pseudonym.
+#
+# `off` exists because of a measurement, not a preference: a real gov.uk
+# listing page has ~1,900 unique strings, the local model judges them at about
+# 0.9s each, and a cold render of that one page is therefore around half an
+# hour (3.37). Deny-by-default on every string does not scale to a real page.
+#
+# What makes `off` defensible is the central correction (1): the guarantee
+# never rested on the classifier. It is there to reduce over-redaction, which
+# makes it an optimisation for utility -- and an optimisation can be turned
+# off when its price is half an hour a page. The vocabulary then grows through
+# the registry and ./provision.py instead.
+CLASSIFY = str(setting("CLASSIFY", "classify", "sync")).strip().lower()
+if CLASSIFY not in ("sync", "off"):
+    raise SystemExit(f"CLASSIFY must be sync or off, not {CLASSIFY!r}")
+
 # Honour what the site's operator has asked automated clients not to fetch
 # (gateway/robots.py). On by default: a model driving a browser is an
 # automated client whatever the user agent says, and several sites now write
@@ -127,6 +147,7 @@ RETAIN_DAYS = int(setting("RETAIN_DAYS", "retain_days", 0))
 def summary():
     return {"origin": ORIGIN, "mode": MODE, "k_anon": K_ANON,
             "cohort_runs": COHORT_RUNS, "robots": ROBOTS,
+            "classify": CLASSIFY,
             "packs": ",".join(PACKS), "config_file": os.path.basename(
                 CONFIG_FILE) if FILE else "(none)",
             "per_occurrence": PER_OCCURRENCE,

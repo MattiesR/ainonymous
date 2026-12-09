@@ -19,6 +19,10 @@ import urllib.request
 # the expected controls ran.
 STATS = collections.Counter()
 from vault import shape
+try:
+    from config import CLASSIFY
+except ImportError:                       # importable on its own for tests
+    CLASSIFY = os.environ.get("CLASSIFY", "sync")
 
 OLLAMA = os.environ.get("OLLAMA_URL", "http://127.0.0.1:11434")
 MODEL  = os.environ.get("SCRUB_MODEL", "qwen3:8b")
@@ -65,6 +69,8 @@ class LocalClassifier:
     def prewarm(self, texts):
         """Judge the page's new strings concurrently instead of one after another.
 
+        Does nothing when CLASSIFY=off: there is nothing to warm.
+
         Three measured dead ends, kept here so nobody repeats them:
 
           one JSON response holding 16 verdicts   2m15s   (was 77s)
@@ -83,6 +89,8 @@ class LocalClassifier:
         WORKERS stays at 1 because concurrency measured flat here; raise it if
         your Ollama is configured with OLLAMA_NUM_PARALLEL above 1.
         """
+        if CLASSIFY == "off":
+            return 0
         todo, seen = [], set()
         flat = []
         for t in texts:
@@ -260,6 +268,14 @@ def scrub_text(text, vault, clf):
     if held:                      # already judged data once: that is final
         STATS["vault_sticky"] += 1
         return held, 1
+    if CLASSIFY == "off":
+        # Not asked, so not chrome. The detectors, the registry and the packs
+        # have already had their say; what is left is data by default, which
+        # is the policy this system has always claimed and the classifier was
+        # only ever softening (§3.37).
+        STATS["unasked"] += 1
+        clf._explain(text, "DATA", "OTHER", "unasked")
+        return vault.token_for("OTHER", text), 1
     cls, kind = clf.classify(text)
     if cls == "CHROME":
         swapped, hit = vault.substitute_known(text)
