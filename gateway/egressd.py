@@ -36,6 +36,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 
 PORT = int(os.environ.get("EGRESS_PORT", "8721"))
+# Also served on a unix socket, which is how a process inside a network
+# namespace reaches this one: a namespace with no route off the machine still
+# shares the filesystem, so an AF_UNIX socket crosses it while TCP cannot.
+# That makes "the browser's only way out is this proxy" a property of the
+# namespace rather than of a browser setting it could ignore.
+UNIX = os.environ.get("EGRESS_UNIX",
+    os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "privacy-egress.sock"))
 sys.path.insert(0, HERE)
 import config                                   # noqa: E402
 
@@ -66,6 +73,11 @@ class Proxy(socketserver.ThreadingMixIn, socketserver.TCPServer):
     allow_reuse_address = True
     daemon_threads = True
     recorder = None            # set by the gateway: a LedgerProxy
+
+
+class UnixProxy(socketserver.ThreadingMixIn, socketserver.UnixStreamServer):
+    daemon_threads = True
+    recorder = None
 
 
 class Handler(socketserver.BaseRequestHandler):
@@ -166,16 +178,34 @@ class Handler(socketserver.BaseRequestHandler):
                 except OSError: pass
 
 
-def start(recorder=None, port=PORT):
-    """Run the proxy on a thread. Returns the server."""
+def start(recorder=None, port=PORT, unix=UNIX):
+    """Run the proxy on a thread, on TCP and on a unix socket.
+
+    Returns the TCP server; the unix server is attached as `.unix` so a caller
+    can set its recorder or shut it down. Both carry the same Handler, so the
+    allowlist and the audit record are the same code either way -- a second
+    entrance with its own policy would be a second policy.
+    """
     srv = Proxy(("127.0.0.1", port), Handler)
     srv.recorder = recorder
     threading.Thread(target=srv.serve_forever, daemon=True).start()
+    srv.unix = None
+    if unix:
+        try:
+            if os.path.exists(unix):
+                os.unlink(unix)
+            u = UnixProxy(unix, Handler)
+            os.chmod(unix, 0o600)
+            u.recorder = recorder
+            threading.Thread(target=u.serve_forever, daemon=True).start()
+            srv.unix = u
+        except OSError as e:
+            print(f"egress proxy: no unix socket ({e})", flush=True)
     return srv
 
 
 if __name__ == "__main__":
-    print(f"egress proxy on 127.0.0.1:{PORT}; allowed: "
+    print(f"egress proxy on 127.0.0.1:{PORT} and {UNIX}; allowed: "
           + ", ".join(f"{h}:{p}" for h, p in sorted(ALLOWED)), flush=True)
     start()
     threading.Event().wait()
