@@ -27,6 +27,8 @@ is enforced by the gateway rather than by my care (gateway/robots.py).
 import json, os, re, socket, subprocess, sys, tempfile, time
 
 ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(ROOT, "gateway"))
+from messages import MSG                     # noqa: E402
 PY_ = os.path.join(ROOT, ".venv", "bin", "python")
 RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
 SOCKS = {"GW_SOCK": os.path.join(RUN, "live-gw.sock"),
@@ -84,10 +86,15 @@ def main():
             buf += d
         return buf.decode(errors="replace")
 
+    budget = float(os.environ.get("LIVE_BUDGET", "600"))
     seen, queue, views = set(), [path], []
     blocks = rejects = robots = 0
     t0 = time.time()
     while queue and len(views) < pages:
+        if time.time() - t0 > budget:
+            print(f"\n  stopped after {budget:.0f}s (LIVE_BUDGET): reporting "
+                  f"what {len(views)} page(s) showed")
+            break
         p = queue.pop(0)
         if p in seen:
             continue
@@ -107,10 +114,30 @@ def main():
         print(f"  {len(views)}/{pages} pages, {len(queue)} queued, "
               f"{time.time() - t0:.0f}s", end="\r")
 
+    # Does the site's own policy actually stop the model? Ask the gateway
+    # which paths it holds as disallowed, then try one. Asserted here rather
+    # than in robots_test.py because this is where a real policy exists -- and
+    # the first version of this feature raised an AttributeError on the way to
+    # the refusal, so the refusal message arrived as a generic error.
+    rob = gw("__robots", SOCKS["GW_LOCAL_SOCK"])
+    probe = ""
+    for line in rob.splitlines():
+        if line.startswith("disallowed prefixes:"):
+            first = line.split(":", 1)[1].split(",")[0].strip()
+            probe = first.replace("*", "x").rstrip("$")
+    robots_enforced = None
+    if probe:
+        out = gw(f"open {probe}")
+        # match on the named message, not on wording: this check looked for
+        # "robots.txt" and kept reporting a working refusal as absent after
+        # the sentence changed
+        robots_enforced = MSG["robots"] in out
+
     eg = gw("__egress", SOCKS["GW_LOCAL_SOCK"])
     man = json.loads(gw("__manifest", SOCKS["GW_LOCAL_SOCK"]) or "{}")
-    hosts = sorted({h for h, _ in re.findall(r"refused (\w+) to (\S+)", eg)} |
-                   {m for m in re.findall(r"refused \w+ to (\S+)", eg)})
+    # the host, not the method: the first version of this captured "CONNECT"
+    # and listed it as a host the page tried to reach
+    hosts = sorted(set(re.findall(r"refused \w+ to (\S+)", eg)))
     print(" " * 60, end="\r")
     print(f"pages reached        : {len(views)}")
     print(f"egress blocks        : {blocks}"
@@ -118,6 +145,11 @@ def main():
     print(f"verifier rejections  : {rejects}"
           + ("" if not rejects else "   <-- the encoder and the grammar disagree"))
     print(f"robots refusals      : {robots}")
+    print(f"robots policy        : {rob.splitlines()[0] if rob else '(none)'}")
+    if probe:
+        print(f"  probe {probe!r}: "
+              + ("refused, as the site asked" if robots_enforced
+                 else "NOT REFUSED -- the policy is not being applied"))
     print(f"prose words (last)   : {man.get('prose_words')}")
     print(f"registry pending     : {man.get('registry_pending')}")
     for line in eg.splitlines()[:3]:
@@ -136,7 +168,8 @@ def main():
         if os.path.exists(s + ".pid"):
             try: os.kill(int(open(s + ".pid").read().strip()), 15)
             except (OSError, ValueError): pass
-    return 1 if (blocks or rejects or not views) else 0
+    return 1 if (blocks or rejects or not views
+                 or robots_enforced is False) else 0
 
 
 if __name__ == "__main__":

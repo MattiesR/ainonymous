@@ -432,6 +432,7 @@ These are the things that would need work before this guards real data.
 | `strict_cost.py` | the same walk in both modes, with the disclosure difference |
 | `gateway/config.py` | the settings all four processes must agree on |
 | `gateway/robots.py` | what the site asked automated clients not to fetch |
+| `gateway/messages.py` | the gateway's fixed replies, named once and tested |
 | `gateway/egressd.py` | the page's network: one allowed destination, the rest refused |
 | `gateway/ledger.py` | hash-chained append-only audit log, written only by the vault |
 | `gateway/gw.py` | the daemon, the command surface, the egress guard |

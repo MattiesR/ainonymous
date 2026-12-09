@@ -21,6 +21,7 @@ from vault import TOKEN_RE                 # noqa: E402
 from vaultclient import VaultClient, LedgerProxy   # noqa: E402
 import egressd                             # noqa: E402
 from robots import Robots                  # noqa: E402
+from messages import MSG                   # noqa: E402
 import doc as D                            # noqa: E402
 import config                               # noqa: E402
 from scrubber import (LocalClassifier, scrub_text, scrub_cohort,
@@ -68,6 +69,8 @@ OUT_DIR   = os.path.join(ROOT, "out")
 ORIGIN    = config.ORIGIN
 
 MAG_RE = re.compile(r"\[MAG_1e\d+\]")
+
+
 
 def sign(s):
     """Coarse shape of a string: 'BE-ANT' -> 'AA-AAA'."""
@@ -888,6 +891,11 @@ class Gateway:
             m["verifier_alive"] = 1 if self.verifier.stats() else 0
             m["egress_blocks"] = self.blocked
             return json.dumps(m, sort_keys=True)
+        if cmd == "__robots":
+            r = self.robots
+            return (json.dumps(r.summary(), sort_keys=True)
+                    + "\ndisallowed prefixes: "
+                    + ", ".join(sorted(r.disallow)[:12]))
         if cmd == "__whois":
             # operator socket only (handle() refuses __ from the model's)
             val, why = self.vault.whois(rest.strip())
@@ -929,15 +937,17 @@ class Gateway:
             rest = self.vault.rehydrate(re.sub(r"~\d+d", "", rest))
             url = rest if rest.startswith("http") else ORIGIN + (rest if rest.startswith("/") else "/" + rest)
             if not url.startswith(ORIGIN):
-                return "refused: navigation is pinned to the configured target origin"
+                return MSG["pinned"]
             ok, why = self.robots.allowed(url[len(ORIGIN):] or "/")
             if not ok:
                 self.local_log(f"ROBOTS refused {url}: {why}")
+                # the digest is computed by the vault, which holds the key:
+                # the encoder has no `digest` of its own, and reaching for one
+                # raised rather than quietly recording a plaintext path
                 self.led.append("robots_refused",
-                                path_digest=self.led.digest(url))
-                return ("refused: the site's robots.txt disallows that path "
-                        "for this client" if "disallows" in why else
-                        "refused: the site's robots.txt could not be read")
+                                _digest={"path_digest": url})
+                return (MSG["robots"] if "disallows" in why
+                        else MSG["robots_unknown"])
             self.br.goto(url)
             return self.emit(self.render(self.br.snapshot()))
         if cmd == "view":
@@ -957,8 +967,7 @@ class Gateway:
                 # live page, and decides. This process never sees the value and
                 # cannot describe the field dishonestly to get past the policy.
                 if val.strip() != secrets[0] or len(secrets) > 1:
-                    return self.emit("refused: a credential is typed on its own, "
-                                     "not inside other text")
+                    return self.emit(MSG["secret_alone"])
                 ok, why = self.vault.fill_secret(ref, secrets[0])
                 if not ok:
                     self.local_log(f"REFUSED fill {ref} with {secrets[0]}: {why}")
@@ -1010,7 +1019,7 @@ class Gateway:
         # the model's own word echoed back is still an unverifiable word on the
         # wire, and echoing input is how a page's text reaches a transcript by
         # the side door. The answer says no without quoting anything.
-        return "refused: unknown command"
+        return MSG["unknown"]
 
     def ack(self, verb, ref):
         """A command acknowledgement, built from leaves rather than from the
@@ -1109,7 +1118,7 @@ def handle(gw, c, stop, local=False):
         if diag and not local:
             # the model's socket cannot reach the operator's diagnostics at all
             gw.led.append("diag_refused", cmd=line.strip().split(" ")[0])
-            c.sendall(b"refused: that command is local-only")
+            c.sendall(MSG["local_only"].encode())
             return
         try:
             if diag:
@@ -1125,7 +1134,7 @@ def handle(gw, c, stop, local=False):
             # wrong. The detail belongs in the operator's log.
             gw.local_log("COMMAND FAILED\n" + traceback.format_exc())
             gw.led.append("command_failed", cmd=line.strip().split(" ")[0])
-            out = "error: the gateway could not complete that command"
+            out = MSG["failed"]
         if not diag:
             # every byte that leaves for the model side, including errors and
             # refusals, goes through the guard and the verifier here

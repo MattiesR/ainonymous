@@ -67,6 +67,12 @@ LEXICON = {
     "page", "requests", "hosts", "hosts,", "refused,", "other",
     # what the model is told when a command fails: no traceback, no paths
     "error:", "could", "complete", "that",
+    # what the site asked automated clients not to do (gateway/robots.py).
+    # No apostrophes anywhere in the gateway's voice: this tokenizer splits on
+    # `'` because page text is full of quotes, so "the site's policy" would be
+    # two words neither of which can be reviewed.
+    "site", "policy", "asked", "automated", "clients", "fetch", "path",
+    "own",
     "its", "own,", "inside", "other", "command", "local-only", "answering",
 }
 

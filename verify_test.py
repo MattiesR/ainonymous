@@ -80,5 +80,19 @@ check("  and counted in words", sum(len(r.split()) for r in prose) == 3, True,
 check("the lexicon is a closed set", isinstance(LEXICON, set) and len(LEXICON) > 40,
       True, f"{len(LEXICON)} reviewed words")
 
+# The gateway's own fixed replies, every one of them. Four times now a new
+# status line or refusal has been written with a word nobody added to the
+# lexicon, and the boundary then refused our own refusal -- the model is told
+# nothing at all, which is the worst of the three outcomes. gw.MSG names them
+# so this can check them.
+print("\nthe gateway's own fixed replies")
+from messages import MSG as _msgs           # noqa: E402
+
+for _name, _m in sorted(_msgs.items()):
+    _probs, _ = verify(_m, set(), set(), "http://127.0.0.1:8711")
+    check(f"  the {_name!r} reply verifies", bool(_probs), False,
+          label=(", ".join(w for _, w in _probs[:3]) if _probs
+                 else "every word reviewed"))
+
 print(f"\n{'all verifier cases behaved as specified' if not fails else str(fails) + ' FAILED'}")
 sys.exit(1 if fails else 0)

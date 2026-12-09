@@ -14,7 +14,7 @@ page's only route off the machine. The outbound message is a typed document whos
 validate themselves, so page text has no representation in it. Measured state:
 22/22 canary channels withheld, 5/5 controls asserted on a cold render, twelve unit suites plus six
 integration suites green, the blind harvest benchmark at 45/45 on a freshly seeded site,
-audit chain intact. Thirty-five findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
+audit chain intact. Thirty-six findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
 (structure over discipline), §3.16 (the browser leaks too), §3.18 (a suite can
 pass without testing anything), §3.19 and §3.21 (a check must not
 source its reference data — by argument, file or default — from the thing it
@@ -1016,10 +1016,48 @@ Three decisions worth stating:
   the distinction is recorded, because single-page applications do this
   everywhere.
 
+**The live run itself.** Three pages of that site, with `base,common,uk`
+loaded: **0 egress blocks, 0 verifier rejections**, the robots policy read
+(149 groups, 109 disallow rules) and a disallowed path refused when probed.
+The first live run, months of findings ago, needed eight fixes before the
+boundary held; this one needed none. What the numbers show about a real page
+is the proxy: **1 request forwarded to the target, 38 refused**, across
+`googletagmanager.com`, `google.com`, `imagedelivery.net` and
+`t.datapress.com`. On a modern site almost the entire network is third-party,
+all of it was refused, and the page still rendered enough to drive.
+
 **Implication:** the data subject is not the only party with an interest. The
 site operator has one too, they have already written it down in a standard
 place, and a system that drives browsers on someone's behalf should read it
 before it needs to be asked to.
+
+### 3.36 The gateway's own voice is egress, and it kept breaking the boundary
+
+Four times now a new status line or refusal has gone out with a word nobody
+added to the verifier's lexicon. The boundary then refuses *our own refusal*,
+the model is told nothing at all, and the operator has to go and read a log to
+find out why -- the worst of the three outcomes, arrived at by a control
+working exactly as designed. The robots refusal was the fourth, and it also
+taught me that the verifier splits words on `'`, so "the site's policy" can
+never be reviewed vocabulary: the gateway's voice has no apostrophes in it any
+more.
+
+So the fixed replies are a named set in one module (`gateway/messages.py`) and
+`verify_test.py` asserts that the verifier accepts every one of them. A
+convention that has been violated four times is a missing mechanism (§3.33),
+and this is the mechanism.
+
+Writing it produced a second lesson immediately, twice in one afternoon: the
+live runner looked for `"robots.txt"` in a reply to decide whether the policy
+was enforced, and the message had since stopped containing those letters. So
+it reported a working refusal as absent, and I went looking for a bug in the
+feature. **An assertion that matches on wording is coupled to wording.** Both
+the test and the runner now match on the named message, which is why they live
+in a module that anything can import without pulling in a browser driver.
+
+**Implication:** the things a system says about itself are part of its output
+and deserve the same treatment as the rest -- one definition, one test, no
+prose duplicated between the code that says it and the test that checks it.
 
 ## 4. Target architecture
 
@@ -1480,26 +1518,34 @@ hostile page actually writes: the gateway's own markers and token shapes, the
 separators the grammar uses as structure, newlines, and unicode that
 normalises.
 
-### 7.14 Commands *(built)*
+### 7.14 A real website *(built)*
+`live_test.py <origin>`: a gateway of its own against a real site, reporting
+pages reached, egress blocks (our bug), verifier rejections (our bug), robots
+refusals, the hosts the page tried that the proxy refused, and whether a
+disallowed path is actually refused. A generated portal flatters this system;
+this is the instrument that does not. Last run: 3 pages, 0 blocks, 0
+rejections, 1 request forwarded and 38 refused.
+
+### 7.15 Commands *(built)*
 `cmdfuzz_test.py`: random command lines from the model's side of the boundary,
 against a gateway of its own, holding the five properties in §3.33. This is
 the only instrument here that treats the model as the adversary rather than
 the page.
 
-### 7.15 Injection *(built)*
+### 7.16 Injection *(built)*
 `inject_test.py`: ten payloads in ten registers, reporting withheld / crossed
 marked / crossed unmarked, with the one case that is mitigated elsewhere named
 rather than counted as withheld. Unmarked crossings are the finding; a marked
 crossing is a measured, capped disclosure.
 
-### 7.16 Operations *(built)*
+### 7.17 Operations *(built)*
 `ops_test.py`: the deployment file is read and the environment overrides it, an
 unknown mode refuses to start, rotation keeps the whole history verifiable
 across three files, `check` exits 0 when healthy, `metrics` carries counters
 and no values, and a `whois` lookup leaves a ledger record while a credential
 is never returned.
 
-### 7.17 Ledger integrity *(built)*
+### 7.18 Ledger integrity *(built)*
 `ledger_test.py` rewrites, deletes, reorders, forges and truncates records and
 asserts each is caught, including the case that is only caught by an anchor kept
 off the machine. `gwl __ledger` reports the live chain's state; the vault is its
