@@ -20,6 +20,7 @@ sys.path.insert(0, HERE)
 from vault import TOKEN_RE                 # noqa: E402
 from vaultclient import VaultClient, LedgerProxy   # noqa: E402
 import egressd                             # noqa: E402
+from robots import Robots                  # noqa: E402
 import doc as D                            # noqa: E402
 import config                               # noqa: E402
 from scrubber import (LocalClassifier, scrub_text, scrub_cohort,
@@ -117,6 +118,14 @@ class Gateway:
             # it, which is the whole point of §3.21.
             self.schema = self.vault.approved()
             self.led.append("gateway_started", **config.summary())
+            # What the site's operator has asked automated clients not to
+            # fetch. Fetched by this process rather than through the egress
+            # proxy: the proxy governs what the PAGE may reach, and this is
+            # the gateway acting as a client in its own right. In the ledger
+            # either way, including whether it could be read at all.
+            self.robots = (Robots.fetch(ORIGIN) if config.ROBOTS
+                           else Robots(ORIGIN, "", "ok"))
+            self.led.append("robots", **self.robots.summary())
             # after the vault, which it asks for the list of minted pseudonyms
             self.verifier = VerifyClient(VERIFY_SOCK)
             # The guard scans for held plaintext, and the gateway's own vocabulary
@@ -921,6 +930,14 @@ class Gateway:
             url = rest if rest.startswith("http") else ORIGIN + (rest if rest.startswith("/") else "/" + rest)
             if not url.startswith(ORIGIN):
                 return "refused: navigation is pinned to the configured target origin"
+            ok, why = self.robots.allowed(url[len(ORIGIN):] or "/")
+            if not ok:
+                self.local_log(f"ROBOTS refused {url}: {why}")
+                self.led.append("robots_refused",
+                                path_digest=self.led.digest(url))
+                return ("refused: the site's robots.txt disallows that path "
+                        "for this client" if "disallows" in why else
+                        "refused: the site's robots.txt could not be read")
             self.br.goto(url)
             return self.emit(self.render(self.br.snapshot()))
         if cmd == "view":

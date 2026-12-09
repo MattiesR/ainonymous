@@ -431,6 +431,7 @@ These are the things that would need work before this guards real data.
 | `provision.py` | warm the classifier cache once per deployment; pack it for review |
 | `strict_cost.py` | the same walk in both modes, with the disclosure difference |
 | `gateway/config.py` | the settings all four processes must agree on |
+| `gateway/robots.py` | what the site asked automated clients not to fetch |
 | `gateway/egressd.py` | the page's network: one allowed destination, the rest refused |
 | `gateway/ledger.py` | hash-chained append-only audit log, written only by the vault |
 | `gateway/gw.py` | the daemon, the command surface, the egress guard |
@@ -454,6 +455,8 @@ These are the things that would need work before this guards real data.
 | `fuzz_test.py` | generated pages against the one invariant, with the classifier wrong |
 | `inject_test.py` | ten injection payloads; how many reach the model, and how |
 | `cmdfuzz_test.py` | random commands from the model's side of the boundary |
+| `robots_test.py` | the site's own rules, parsed and applied without a network |
+| `live_test.py` | point the boundary at a real website and report what it did |
 | `strict_test.py` | strict mode kills cross-page linkage, and relaxed mode does not |
 | `compare.py` | builds `report.html`: real value / verdict / what the model saw |
 | `logs/decisions.jsonl` | every classifier verdict with plaintext; local only |

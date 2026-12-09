@@ -107,6 +107,15 @@ def main():
          "frequency and co-occurrence cross even though no string does. Set "
          "GW_MODE=strict for data where linkage itself is the risk."))
 
+    # ---- the site's own wishes ----
+    row("robots.txt is honoured",
+        "CONVENTIONAL" if C.ROBOTS else "ABSENT",
+        ("navigation is refused where the site disallows it for automated "
+         "clients, including rules written for AI clients by name; the "
+         "gateway decides, so the model cannot talk its way past it"
+         if C.ROBOTS else
+         "robots=0: the model may navigate anywhere on the configured origin"))
+
     # ---- the verifier ----
     v = gwl("__verify")
     alive = v.startswith("{")

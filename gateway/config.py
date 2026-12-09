@@ -99,6 +99,13 @@ PACKS = [p.strip() for p in
          str(setting("DETECTOR_PACKS", "detector_packs", "base")).split(",")
          if p.strip()]
 
+# Honour what the site's operator has asked automated clients not to fetch
+# (gateway/robots.py). On by default: a model driving a browser is an
+# automated client whatever the user agent says, and several sites now write
+# rules naming AI clients specifically.
+ROBOTS = str(setting("ROBOTS", "robots", "1")) in ("1", "true", "True", "yes")
+ROBOTS_AGENT = str(setting("ROBOTS_AGENT", "robots_agent", "ClaudeBot"))
+
 # Judge repeated page structures as a slot rather than string by string.
 # A table column and a select's options are already slots; a list of cards, a
 # definition list and a run of <li> items are slots too, and a per-string
@@ -119,7 +126,7 @@ RETAIN_DAYS = int(setting("RETAIN_DAYS", "retain_days", 0))
 
 def summary():
     return {"origin": ORIGIN, "mode": MODE, "k_anon": K_ANON,
-            "cohort_runs": COHORT_RUNS,
+            "cohort_runs": COHORT_RUNS, "robots": ROBOTS,
             "packs": ",".join(PACKS), "config_file": os.path.basename(
                 CONFIG_FILE) if FILE else "(none)",
             "per_occurrence": PER_OCCURRENCE,

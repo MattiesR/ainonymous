@@ -242,7 +242,8 @@ def main():
                   os.path.join(ROOT, "gwc"), *rest).returncode
     if cmd == "test":
         suites = ["guard", "cohort", "vocab", "verify", "ledger", "verifyd",
-                  "doc", "registry", "packs", "strict", "ops", "fuzz"]
+                  "doc", "registry", "packs", "strict", "ops", "fuzz",
+                  "robots"]
         bad = []
         for t in suites:
             r = sh(PY_, os.path.join(ROOT, f"{t}_test.py"),

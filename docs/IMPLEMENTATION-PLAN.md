@@ -14,7 +14,7 @@ page's only route off the machine. The outbound message is a typed document whos
 validate themselves, so page text has no representation in it. Measured state:
 22/22 canary channels withheld, 5/5 controls asserted on a cold render, twelve unit suites plus six
 integration suites green, the blind harvest benchmark at 45/45 on a freshly seeded site,
-audit chain intact. Thirty-four findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
+audit chain intact. Thirty-five findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
 (structure over discipline), §3.16 (the browser leaks too), §3.18 (a suite can
 pass without testing anything), §3.19 and §3.21 (a check must not
 source its reference data — by argument, file or default — from the thing it
@@ -976,6 +976,50 @@ measure (§3.23).
 **Implication:** a plausible tightening deserves the same measurement as a
 feature. The ones that cost nothing and buy nothing are the easiest to adopt
 and the hardest to notice afterwards.
+
+### 3.35 The site gets a say, and it is already written down
+
+Pointing the boundary at a real website again -- the open-data portal the first
+live run used -- started with reading its `robots.txt`, and the contents
+decided a feature. There are two kinds of group in it: a `User-agent: *` group
+disallowing four administrative paths, and a second group naming **a hundred
+and fifty crawlers**, `ClaudeBot`, `anthropic-ai` and `Claude-Web` among them,
+with `Disallow: /search`. The operators have said, in the one place there is to
+say it, what they want AI clients not to fetch.
+
+A model driving a browser is an automated client whatever the user agent
+string says. So the gateway reads that file and refuses to navigate where it
+says not to (`gateway/robots.py`, on by default). This is a boundary of a
+different kind from the rest of the system -- it protects the site rather than
+the data -- but it belongs in the same place, because the component that must
+not be able to go there is the same one: the model names a path and the
+gateway decides, and no amount of persuasion in the page or the transcript
+changes the answer.
+
+Three decisions worth stating:
+
+- **We obey the union of every AI-named group plus `*`,** not the single most
+  specific match a crawler would use. A system like this one is in the
+  business of being hard to classify, and the honest reading of a rule written
+  for `ClaudeBot` is that it was written for us. Being stricter than the
+  standard requires costs a path or two and settles the question. A group for
+  an unrelated crawler -- `Googlebot: Disallow: /` -- is not ours to obey.
+- **404 means no restrictions; unreadable means refuse.** A missing policy is
+  what a human browser assumes too. A timeout or a 5xx means we do not know,
+  and for an automated client the convention is to stay out, so navigation is
+  refused until it can be read. An operator who disagrees sets `robots=0` and
+  owns that.
+- **A policy that is not a policy.** The local test app answers every path
+  with its index page, so `/robots.txt` came back as HTML and parsed into a
+  tidy "no restrictions" -- which is not a fact about the site. A response
+  that is not plain text and begins with markup is treated as *absent*, and
+  the distinction is recorded, because single-page applications do this
+  everywhere.
+
+**Implication:** the data subject is not the only party with an interest. The
+site operator has one too, they have already written it down in a standard
+place, and a system that drives browsers on someone's behalf should read it
+before it needs to be asked to.
 
 ## 4. Target architecture
 

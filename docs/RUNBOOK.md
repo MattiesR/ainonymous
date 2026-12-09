@@ -29,7 +29,14 @@ and they are the ones that measure the boundary rather than its parts:
 ./.venv/bin/python quality_test.py --full    # both error directions, labelled corpus
 ./.venv/bin/python fuzz_test.py 500          # a long fuzz run
 ./.venv/bin/python cmdfuzz_test.py           # random commands from the model side
+./live_test.py https://a.real.site/path      # the boundary against a real website
 ```
+
+`live_test.py` is the one to run before trusting this against an application
+you care about. A generated test portal flatters the system; a real site has
+irregular markup, a vocabulary nobody reviewed, and a page full of
+third-party hosts. It reports what crossed, what the proxy refused, and
+whether the site's own robots.txt said not to go there.
 
 Read `posture` properly, not for the summary line. It distinguishes controls
 the **kernel or the filesystem** enforces from controls that hold because our
