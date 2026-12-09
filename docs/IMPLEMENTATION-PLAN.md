@@ -12,9 +12,9 @@ encoder, the vault (pseudonyms, credentials, audit ledger), the verifier
 (independent whitelist, fails closed), and an allowlist proxy that is the
 page's only route off the machine. The outbound message is a typed document whose leaves
 validate themselves, so page text has no representation in it. Measured state:
-22/22 canary channels withheld, 5/5 controls asserted on a cold render, nine
+22/22 canary channels withheld, 5/5 controls asserted on a cold render, eleven
 suites green, the blind harvest benchmark at 45/45 on a freshly seeded site,
-audit chain intact. Twenty findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
+audit chain intact. Twenty-four findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
 (structure over discipline), §3.16 (the browser leaks too), §3.18 (a suite can
 pass without testing anything), §3.19 and §3.21 (a check must not
 source its reference data — by argument, file or default — from the thing it
@@ -523,6 +523,102 @@ every input of that check to its source, including the ones that arrive as
 files, defaults or startup arguments. Moving the call is not moving the
 authority.
 
+### 3.22 A shadowed detector does nothing, and looks like coverage
+
+The patterns are packs now (`gateway/packs/*.json`), each detector shipping
+the strings it must match and the strings it must not. The pack test earned
+its place on the first run.
+
+`base`'s PHONE pattern is "two to four groups of two to four digits". That
+claims the same span as a Dutch BSN, a UK NHS number, a national insurance
+number, a UUID, a payment card, an ISO timestamp and a latitude. Every locale
+pack passed its own tests in isolation, and in place did **nothing**: each
+identifier was still pseudonymised, so this was not a leak, but it was
+pseudonymised as a PHONE. Two consequences, and the second is the dangerous
+one:
+
+- the cohort and shape rules group records *by kind*, so a national number
+  filed as a phone number cannot be grouped with the records it belongs to;
+- the operator reads a detector inventory that does not describe what is
+  running. They believe they have a BSN detector. They have a shadow.
+
+`regex_hits` now breaks ties by specificity: a validated detector beats an
+unvalidated one (a check digit is evidence, not a guess), a later pack beats
+an earlier one (deployment packs load after `base` because they are more
+specific), and within a pack the file's own order holds.
+
+The packs also close gaps rather than only relabelling. Six example strings
+`base` caught as **nothing at all**: a UK postcode, a Dutch postcode, a MAC
+address, and the hex export tokens this project's own test site has been using
+since the first week. Those were going to the classifier to be judged on
+appearances.
+
+Two smaller notes from the same work. Check-digit validators are what make a
+pattern like "nine digits" usable at all — without the eleven-test a BSN
+detector would redact every order number on the page. And every vector in
+these packs was verified against its validator rather than written from
+memory, which is how I found that my own national-insurance example used a
+prefix that does not exist (D, F, I, Q, U and V are not valid). A vector
+copied from memory is a guess wearing a test's clothes.
+
+### 3.23 Measure both directions, on the path the string actually takes
+
+`quality_test.py` against 126 labelled strings (`experiments/labelled.json`;
+the labels are mine, which is the corpus's main weakness and is written on the
+file):
+
+| | |
+|---|---|
+| deterministic leaks (detectors, registry) | **0 / 44** |
+| classifier residual | **1 / 44 = 2%** |
+| over-redaction | **2 / 82 = 2%** |
+
+The residual is `"3 of 7 sites reporting"`. The classifier read it as
+pagination; it is a fact about a deployment's state. It crosses as marked
+prose, inside the word cap, counted in the manifest — **bounded, not safe**,
+and the distinction is the one thing this project must not blur.
+
+Which means P3's exit criterion as originally written — *zero data-as-literal
+decisions* — is not achievable and should never have been written that way. An
+8B classifier judging one string will be wrong sometimes; that is §1's entire
+argument, and the architecture's answer is that the guarantee does not rest on
+it. The criterion is now: **zero from the deterministic stages**, and a
+measured, published residual from the classifier stage, with a bound to watch
+across changes to the prompt, the model or the packs.
+
+The methodology lesson is separate and reusable. The harness first reported
+**11%** over-redaction, and seven of its nine findings were column names like
+`case_id` and `amount_eur` — which the encoder does not send through the
+classifier at all. They go through the registry, which approves them by shape
+and corroboration. A quality metric that measures the wrong path reports a
+problem the system does not have, and had I trusted that first number I would
+have "fixed" the classifier prompt to solve a non-problem. Corpus rows now
+carry the path they take.
+
+### 3.24 Operator authority is file ownership, and it has to stick
+
+`review.py` shows every literal the gateway could not approve, with the
+evidence: how it is shaped, which pages showed it, whether a detector fires on
+it. It approves and refuses by editing the operator's own files, because the
+vault owns the registry and has no approval operation (§3.21). That is not a
+workaround — file ownership is the only thing that can make the operator
+outrank the running processes, and making it *enforceable* rather than
+conventional is the privilege work still open in P2.
+
+Two properties it needs, and one near-miss:
+
+- **A refusal must stick.** A candidate the operator has looked at and said no
+  to must not return next week because the site showed it on a second page. A
+  review that does not stick gets done twice and then skipped.
+- **A withdrawal must take effect now.** The vault re-reads those files when
+  they change. The schema shortcut nearly defeated this: a word approved
+  earlier in the session was still in the vault's approved set, and the
+  shortcut answered before the registry was consulted. A withdrawal that needs
+  a restart is not a withdrawal.
+- The tool refuses to approve a literal a detector claims. Approving data is
+  not a review decision, and making the operator's tool capable of it would
+  mean one tired afternoon is all it takes.
+
 ## 4. Target architecture
 
 ```
@@ -696,12 +792,28 @@ plaintext over its socket for any op (property-tested, not reviewed); the page
 cannot reach a second host even with the proxy setting removed from the browser;
 audit chain verifies and its head is shipped off-box.
 
-### P3 — Classification quality and deployment packs
-Detector library with per-deployment packs; slot-cohort classification as the
-default unit; registry curation workflow with a review queue; measure
-over-redaction and task success.
-**Exit:** on a labelled corpus, zero data-as-literal decisions; over-redaction
-below an agreed threshold; harvest benchmark still 48/48.
+### P3 — Classification quality and deployment packs *(mostly landed)*
+
+**Done.** Detector packs with their own test vectors and check-digit
+validators (`gateway/packs/`, §3.22); a labelled corpus and a two-direction
+quality harness reporting per stage and per path (§3.23); the operator's
+review queue, with refusals that stick and withdrawals that take effect
+mid-session (§3.24).
+
+**Measured:** 0/44 deterministic leaks, 1/44 classifier residual, 2/82
+over-redaction, harvest 45/45 on a freshly seeded portal.
+
+**Exit criterion, restated.** The original — *zero data-as-literal decisions*
+— cannot hold with a classifier in the loop, and writing it that way invited
+exactly the claim §1 says not to make. It is: zero from the deterministic
+stages; a published classifier residual with a bound; over-redaction under an
+agreed threshold; the harvest benchmark unchanged.
+
+**Remaining.** Slot-cohort classification as the *default* unit rather than a
+rule that fires on tables and option lists — repeated node patterns (card
+lists, definition lists) are slots too and are currently judged string by
+string. And task-success measurement beyond the harvest benchmark: one task on
+one generated site is a thin basis for a utility claim.
 
 ### P4 — Utility and modes
 Strict mode (per-snapshot pseudonym re-randomisation, no equality side channel,
@@ -762,20 +874,27 @@ README without reading the source.
 18. **A convention is not a boundary.** A `__` prefix, a method the code "does
     not call", a field the caller "always fills honestly" — each was a hole
     here (§3.14, §3.17, and the credential-policy inversion in P2).
-19. **Authority, not just the call, has to move.** Splitting a check into its
+19. **A control nobody can see is working is not working.** A detector
+    shadowed by a broader one (§3.22), a pack that loads but never fires, a
+    refusal that needs a restart (§3.24) — each reads as coverage from the
+    outside. Assert the effect, in the configuration you deploy.
+20. **Measure the path the string actually takes** (§3.23), or you will fix
+    the wrong component. And measure both error directions: over-redaction is
+    how a control gets switched off.
+21. **Authority, not just the call, has to move.** Splitting a check into its
     own process means nothing while its reference data still comes from the
     party being checked — by argument, by file, or by default (§3.19, §3.21).
-20. **Prefer unrepresentable to rejected.** A refused message means the bad
+22. **Prefer unrepresentable to rejected.** A refused message means the bad
     value existed and something caught it. Give the encoder no way to write it
     (§3.20) — and then watch the leaf choices, because that is where the same
     mistake goes to live.
-21. **Ask who supplies a check's reference data.** If it is the component
+23. **Ask who supplies a check's reference data.** If it is the component
     being checked, the check is a style guide (§3.19). And a control that
     no-ops when it crashes is absent exactly when it is needed: fail closed.
-22. **Every negative test needs a positive control.** "Nothing leaked" and
+24. **Every negative test needs a positive control.** "Nothing leaked" and
     "nothing ran" are indistinguishable without one, and the suite will report
     the second as the first (§3.18).
-23. **Trust no vendor flag you have not watched.** `--disable-features=
+25. **Trust no vendor flag you have not watched.** `--disable-features=
     PasswordLeakDetection` did not stop the password leak check; the proxy did
     (§3.16). Verify controls by observing the wire, not by reading the manual.
 
@@ -864,7 +983,14 @@ rule is enforced there, no operation adds a word to the whitelist, extra
 arguments on `consider` are ignored, and hand-writing a name into
 `schema.json` while the vault runs changes nothing.
 
-### 7.10 Ledger integrity *(built)*
+### 7.10 Classification quality *(built)*
+`quality_test.py` on `experiments/labelled.json`: deterministic leaks (must be
+zero), classifier residual (published, bounded), over-redaction (threshold),
+each reported per stage and per path. `packs_test.py` holds every detector to
+its own vectors, asserts the kind survives in the configuration as deployed,
+and asserts that no pack redacts ordinary interface furniture.
+
+### 7.11 Ledger integrity *(built)*
 `ledger_test.py` rewrites, deletes, reorders, forges and truncates records and
 asserts each is caught, including the case that is only caught by an anchor kept
 off the machine. `gwl __ledger` reports the live chain's state; the vault is its
