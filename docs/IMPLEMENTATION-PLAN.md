@@ -7,6 +7,17 @@ confidential data, such that no sensitive data reaches the model provider.
 reports what the experiments established, what they broke, and how the
 production system must differ.
 
+As of the P2 work: the boundary is four processes rather than one — the
+encoder, the vault (pseudonyms, credentials, audit ledger), the verifier
+(independent whitelist, fails closed), and an allowlist proxy that is the
+page's only route off the machine. Measured state: 21/21 canary channels
+withheld, 5/5 controls asserted on a cold render, seven suites green, the blind
+harvest benchmark at 48/48, audit chain intact. Nineteen findings are recorded
+in §3; the ones that changed the architecture rather than the code are §3.13
+(structure over discipline), §3.16 (the browser leaks too), §3.18 (a suite can
+pass without testing anything) and §3.19 (a check must not source its
+reference data from the thing it checks).
+
 ---
 
 ## 1. The central correction
@@ -386,6 +397,44 @@ negative test. Positive controls — "the attack works without the control", "th
 sweep produced output" — are not optional extras; without them a green suite is
 compatible with nothing running at all.
 
+### 3.19 A whitelist supplied by the party it constrains is a formality
+
+The verifier was a whitelist, independently implemented, and it caught real
+leaks — but it took the whitelist as an **argument**. The encoder passed in the
+set of pseudonyms the vault had minted and the set of literals the registry had
+approved. So the guarantee read, in full: *no word crosses unless the encoder
+says it is allowed.* A bookkeeping bug in the encoder — the exact failure
+family that produced eleven of this project's leaks, and §3.5 and §3.6 among
+them — was enough to widen it, without any of the review steps that whitelist
+exists to impose.
+
+The check now runs in `gateway/verifyd.py` and sources its own inputs:
+pseudonyms from the vault over the vault's socket, approved literals from the
+registry files on disk. The `check` op takes a payload and nothing else — there
+is deliberately no parameter with which a caller could say "also allow these
+words", and the suite asserts that a caller sending one anyway is ignored. It
+returns the approved payload or a refusal, rather than returning a verdict for
+the encoder to act on, and it writes its own verdicts to the ledger through the
+vault, so the process being judged cannot omit the record.
+
+It also **fails closed.** Kill it and `gwc view` answers `VERIFIER UNREACHABLE
+-- nothing was sent`. This matters more than it looks: a control that silently
+becomes a no-op when it crashes is a control that is absent precisely when
+something has already gone wrong. The manifest therefore reports
+`verifier_alive` and the canary sweep asserts it, because "clean" and "never
+checked" are the same transcript (§3.18 again).
+
+What is still out of reach without more moving: the registry *approves* literals
+inside the encoder, and the verifier reads the result from disk. A compromised
+encoder could write words into `schema.json`. Reading from disk removes the
+in-band version of the attack and the whole class of bookkeeping bugs — which
+is what actually bites — but closing it properly means moving the registry
+behind the vault, with the approval decision and its review queue on the same
+side of the boundary as the key.
+
+**Implication:** for every check, ask who supplies its reference data. If the
+answer is "the component being checked", the check is a style guide.
+
 ## 4. Target architecture
 
 ```
@@ -489,16 +538,18 @@ explicit rather than invisible:
   gateway prose nobody reviewed — adding a word to `LEXICON` is a review step on
   purpose, and it caught our own new status line the first time it ran.
 
+**The verifier is now its own process** (`gateway/verifyd.py`), and that move
+produced the sharpest finding of this phase — see §3.19. It owns `verify()`,
+returns either the approved payload or a refusal, sources its whitelist itself,
+records its own verdicts, and fails closed when it cannot be reached.
+`verifyd_test.py` holds all four properties.
+
 **Remaining in P1.** The typed document itself: the encoder still builds text
 and the verifier re-scans it, which works but means the grammar is enforced by a
 scanner rather than by construction. Replacing the renderer with typed leaves
 (`Ref`, `Role`, `Pseudonym`, `Literal`, `Magnitude`) would make a plaintext leaf
-unrepresentable instead of merely rejected. The verifier now runs at the
-connection boundary rather than at each `emit()` call site (§3.15), which closed
-two paths that skipped it, but it is still an in-process module: a crash or a
-deliberate bypass inside the encoder would skip it. Moving it behind a socket
-of its own is the smaller half of what is left; the typed document is the
-larger.
+unrepresentable instead of merely rejected — the difference between a message
+that is refused and a message that cannot be written.
 
 ### P2 — Isolation and secrets *(largely landed)*
 
@@ -605,10 +656,13 @@ README without reading the source.
 18. **A convention is not a boundary.** A `__` prefix, a method the code "does
     not call", a field the caller "always fills honestly" — each was a hole
     here (§3.14, §3.17, and the credential-policy inversion in P2).
-19. **Every negative test needs a positive control.** "Nothing leaked" and
+19. **Ask who supplies a check's reference data.** If it is the component
+    being checked, the check is a style guide (§3.19). And a control that
+    no-ops when it crashes is absent exactly when it is needed: fail closed.
+20. **Every negative test needs a positive control.** "Nothing leaked" and
     "nothing ran" are indistinguishable without one, and the suite will report
     the second as the first (§3.18).
-20. **Trust no vendor flag you have not watched.** `--disable-features=
+21. **Trust no vendor flag you have not watched.** `--disable-features=
     PasswordLeakDetection` did not stop the password leak check; the proxy did
     (§3.16). Verify controls by observing the wire, not by reading the manual.
 
@@ -677,7 +731,13 @@ which must deliver nothing, refuse every attempt, and still carry the
 application's own traffic. The control run is the part that makes the test
 evidence rather than decoration (§3.18).
 
-### 7.7 Ledger integrity *(built)*
+### 7.7 Verifier independence *(built)*
+`verifyd_test.py`: the verifier refuses plaintext across the socket, ignores
+any whitelist its caller tries to supply, records its own verdicts, and fails
+closed when killed. `verifier_alive` is in the control manifest and asserted by
+the canary sweep, so a run cannot pass by not having been checked.
+
+### 7.8 Ledger integrity *(built)*
 `ledger_test.py` rewrites, deletes, reorders, forges and truncates records and
 asserts each is caught, including the case that is only caught by an anchor kept
 off the machine. `gwl __ledger` reports the live chain's state; the vault is its
