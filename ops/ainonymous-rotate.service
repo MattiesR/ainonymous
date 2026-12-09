@@ -1,0 +1,10 @@
+# Rotation goes through the vault, because the ledger has exactly one writer
+# and rotation is a write. `ainonymous rotate` does that for you; moving the
+# file from outside breaks the chain on the next record.
+[Unit]
+Description=ainonymous ledger rotation and log retention
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/ainonymous
+ExecStart=%h/ainonymous/ainonymous rotate

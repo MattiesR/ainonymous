@@ -13,10 +13,43 @@ mismatched in sight.
 Disagreement here is silent by nature, so each process records the values it
 loaded in the audit ledger at startup. If two of them disagree, the chain says
 so.
-"""
-import os
 
-ORIGIN = os.environ.get("TARGET_ORIGIN", "http://127.0.0.1:8711")
+Where the values come from, in order: the environment, then a deployment file
+(deployment.json beside this tree, or $AINONYMOUS_CONFIG), then the defaults
+here. Environment first because that is how a single run is overridden for a
+test; the file is what a deployment actually is, and the point of having one is
+that a reviewer can read the whole policy on one page instead of reconstructing
+it from a shell script.
+"""
+import json, os
+
+CONFIG_FILE = os.environ.get(
+    "AINONYMOUS_CONFIG",
+    os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                 "deployment.json"))
+
+
+def _file():
+    try:
+        d = json.load(open(CONFIG_FILE))
+        return {k: v for k, v in d.items() if not k.startswith("_")}
+    except Exception:
+        return {}
+
+
+FILE = _file()
+
+
+def setting(env, key, default):
+    """Environment, then the deployment file, then the default."""
+    if os.environ.get(env) not in (None, ""):
+        return os.environ[env]
+    if key in FILE:
+        return FILE[key]
+    return default
+
+
+ORIGIN = str(setting("TARGET_ORIGIN", "origin", "http://127.0.0.1:8711"))
 
 # ---------- disclosure mode ----------
 # relaxed: a value keeps one pseudonym for the whole session. The model can
@@ -28,7 +61,7 @@ ORIGIN = os.environ.get("TARGET_ORIGIN", "http://127.0.0.1:8711")
 #          across pages; small integers stop being a leaf; counts below the
 #          k-anonymity floor are disclosed as "fewer than k" rather than as a
 #          magnitude; and the prose cap tightens.
-MODE = os.environ.get("GW_MODE", "relaxed").strip().lower()
+MODE = str(setting("GW_MODE", "mode", "relaxed")).strip().lower()
 if MODE not in ("relaxed", "strict"):
     raise SystemExit(f"GW_MODE must be relaxed or strict, not {MODE!r}")
 STRICT = MODE == "strict"
@@ -37,29 +70,45 @@ STRICT = MODE == "strict"
 # figure -- even a bucketed one -- is about individuals: "[MAG_1e0] rows" on a
 # page of exceptions says "between one and nine people", and on a small site
 # that can be enough. Relaxed mode leaves it off.
-K_ANON = int(os.environ.get("K_ANON", "5" if STRICT else "0"))
+K_ANON = int(setting("K_ANON", "k_anon", 5 if STRICT else 0))
 
 # Per-occurrence pseudonyms: the same value gets a different token every time
 # it appears, even twice in one table. That closes equality *within* a page as
 # well, and makes a column of six identical regions read as six different
 # ones. Off by default even in strict mode, because the utility cost is
 # severe and should be a deliberate choice -- see §3.27.
-PER_OCCURRENCE = os.environ.get("PER_OCCURRENCE", "0") == "1"
+PER_OCCURRENCE = str(setting("PER_OCCURRENCE", "per_occurrence", "0")) in (
+    "1", "true", "True", "yes")
 
 # Caps on the one channel that carries page-authored text verbatim. A UI label
 # is short; an instruction is a sentence, and E4's working payload was eleven
 # words. 0 disables a cap.
-MAX_PROSE_RUN = int(os.environ.get("MAX_PROSE_RUN", "4" if STRICT else "8"))
-MAX_PROSE_WORDS = int(os.environ.get("MAX_PROSE_WORDS", "0"))
+MAX_PROSE_RUN = int(setting("MAX_PROSE_RUN", "max_prose_run",
+                            4 if STRICT else 8))
+MAX_PROSE_WORDS = int(setting("MAX_PROSE_WORDS", "max_prose_words", 0))
 
 # Small integers are structure in practice -- page numbers, "1 of 3", a step
 # counter -- and navigation depends on them. Above this they must be magnitude
 # buckets. A deployment on a small population sets MAX_ORDINAL=0.
-MAX_ORDINAL = int(os.environ.get("MAX_ORDINAL", "0" if STRICT else "99"))
+MAX_ORDINAL = int(setting("MAX_ORDINAL", "max_ordinal", 0 if STRICT else 99))
+
+# Which detector packs this deployment runs. `base` alone is the default and
+# is almost always wrong for a real deployment: §3.22 is about a pack that
+# loads but does nothing, and a pack that was never named does less.
+PACKS = [p.strip() for p in
+         str(setting("DETECTOR_PACKS", "detector_packs", "base")).split(",")
+         if p.strip()]
+
+# Retention for the operator-only logs that hold plaintext. 0 keeps them
+# forever, which is a choice and should be made deliberately: decisions.jsonl
+# is a verbatim record of every string this system has judged.
+RETAIN_DAYS = int(setting("RETAIN_DAYS", "retain_days", 0))
 
 
 def summary():
     return {"origin": ORIGIN, "mode": MODE, "k_anon": K_ANON,
+            "packs": ",".join(PACKS), "config_file": os.path.basename(
+                CONFIG_FILE) if FILE else "(none)",
             "per_occurrence": PER_OCCURRENCE,
             "max_prose_run": MAX_PROSE_RUN,
             "max_prose_words": MAX_PROSE_WORDS, "max_ordinal": MAX_ORDINAL}

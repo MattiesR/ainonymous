@@ -33,9 +33,13 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 PACK_DIR = os.path.join(HERE, "packs")
 
 # `base` is not optional: it covers what any deployment leaks (an address, an
-# amount, a long number). A deployment adds its own locale and sector packs.
-PACKS = [p.strip() for p in
-         os.environ.get("DETECTOR_PACKS", "base").split(",") if p.strip()]
+# amount, a long number). A deployment adds its own locale and sector packs,
+# named in the deployment file so the set is reviewable in one place.
+try:
+    from config import PACKS
+except ImportError:                       # importable on its own for tests
+    PACKS = [p.strip() for p in
+             os.environ.get("DETECTOR_PACKS", "base").split(",") if p.strip()]
 
 
 # ---------- check-digit validators ----------

@@ -1,0 +1,27 @@
+{
+ "_note": "A deployment is this file. Copy it to deployment.json and read every line: each one is a disclosure decision. The environment overrides it (that is for one-off runs), and every process records what it loaded in the audit ledger, so a disagreement between them shows up in the chain.",
+
+ "origin": "http://127.0.0.1:8711",
+ "_origin": "The one host the browser may reach and the one URL prefix that crosses verbatim. Everything else is data, including other hosts this application links to.",
+
+ "mode": "relaxed",
+ "_mode": "relaxed | strict. Strict re-pseudonymises every value on every snapshot, so nothing links across pages. See the guidance table in docs/IMPLEMENTATION-PLAN.md P4 for which data class wants which.",
+
+ "detector_packs": "base,common",
+ "_detector_packs": "Comma-separated, loaded in order, later packs win ties. Add your locale (be, nl, uk) and anything you write yourself. base alone is almost always wrong: an identifier no detector knows is judged by an 8B model on appearances.",
+
+ "k_anon": 0,
+ "_k_anon": "Counts below this are disclosed as [FEW] rather than as a magnitude bucket. Set it wherever a page's counts describe individuals -- '[MAG_1e0] rows' on an exception report says 'between one and nine people'.",
+
+ "max_prose_run": 8,
+ "_max_prose_run": "Page-authored text crossing verbatim is capped at this many words per run; longer runs become a pseudonym. A label is short, an instruction is a sentence, and the prompt injection that worked was eleven words.",
+
+ "max_ordinal": 99,
+ "_max_ordinal": "Small integers cross as themselves up to this bound (page numbers, step counters). 0 means none at all.",
+
+ "per_occurrence": "0",
+ "_per_occurrence": "1 gives every occurrence of a value its own pseudonym, so equality is hidden even within one page. The utility cost is severe: a column of six identical regions reads as six different ones.",
+
+ "retain_days": 0,
+ "_retain_days": "How long to keep the operator-only logs that contain plaintext (logs/decisions.jsonl, logs/local.log). 0 keeps them forever, which is a decision and not a default you should leave unexamined."
+}

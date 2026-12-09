@@ -787,6 +787,19 @@ class Gateway:
             m["verifier_alive"] = 1 if self.verifier.stats() else 0
             m["egress_blocks"] = self.blocked
             return json.dumps(m, sort_keys=True)
+        if cmd == "__whois":
+            # operator socket only (handle() refuses __ from the model's)
+            val, why = self.vault.whois(rest.strip())
+            return (f"{rest.strip()} = {val!r}" if val
+                    else f"{rest.strip()}: {why}") + \
+                   "\n(this lookup is in the audit ledger)"
+        if cmd == "__rotate":
+            r = self.vault.rotate_ledger()
+            return (f"rotated: the chain continues at #"
+                    f"{(r.get('head') or {}).get('seq')}; history "
+                    f"{r.get('records')} records"
+                    + ("" if not r.get("problems")
+                       else "\nPROBLEMS: " + "; ".join(r["problems"][:3])))
         if cmd == "__ledger":
             # the encoder cannot check the chain itself -- it has no key, by
             # design -- so it asks the process that owns it

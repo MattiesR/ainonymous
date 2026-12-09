@@ -313,9 +313,45 @@ class VaultService:
                 fields[k] = self.led.digest(text)
             self.led.append(req["ev"], **fields)
             return {"ok": True}
+        if op == "whois":
+            # The operator's re-identification path: a pseudonym from a
+            # transcript, back to the value it stands for. Every use is a
+            # ledger record, because re-identification is the one operation
+            # that undoes the whole system and it should never be quiet.
+            #
+            # Note what this does NOT add: the encoder can already resolve a
+            # structural pseudonym through `rehydrate` (it has to, to build a
+            # URL), so this is not a new capability -- it is an audited one.
+            # Separating the operator's access from the encoder's needs the
+            # uid split that P2 still owes.
+            tok = (req.get("token") or "").strip()
+            if SECRET_RE.fullmatch(tok):
+                if self.led:
+                    self.led.append("whois_refused", token=tok)
+                return {"token": tok, "value": None,
+                        "why": "a credential is never handed back"}
+            val = self.v.rev.get(tok)
+            if self.led:
+                self.led.append("reidentified", token=tok, found=val is not None,
+                                by=req.get("who") or "operator")
+            return {"token": tok, "value": val,
+                    "why": "" if val else "this vault does not hold that token"}
+        if op == "rotate_ledger":
+            # The ledger has one writer (§3.17), and rotation is a write. The
+            # first version of `ainonymous rotate` moved the file from
+            # outside while this process was running: the vault kept
+            # appending from its own idea of the sequence, and the chain broke
+            # on the next record. One writer means one rotator too.
+            import ledger as _l
+            head = _l.rotate(LEDGER_F, keep=int(os.environ.get("LEDGER_KEEP", "8")))
+            self.led = Ledger(LEDGER_F)
+            self.led.append("rotation_requested", by=req.get("who") or "operator")
+            n, probs = _l.verify_series(LEDGER_F, key=self.led.key)
+            return {"head": self.led.head(), "records": n, "problems": probs}
         if op == "ledger_status":
             import ledger as _l
-            n, probs = _l.verify(LEDGER_F, key=self.led.key if self.led else None)
+            n, probs = _l.verify_series(LEDGER_F,
+                                        key=self.led.key if self.led else None)
             return {"records": n, "problems": probs,
                     "head": self.led.head() if self.led else None}
         if op == "ping":

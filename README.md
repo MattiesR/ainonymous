@@ -433,10 +433,15 @@ These are the things that would need work before this guards real data.
 | `packs_test.py` | every detector against its own vectors, and against the furniture |
 | `quality_test.py` | both error directions on a labelled corpus, per stage and path |
 | `netns_test.py` | the namespace has no network, and the proxy is the only way out |
+| `ops_test.py` | config precedence, rotation across files, audited re-identification |
 | `strict_test.py` | strict mode kills cross-page linkage, and relaxed mode does not |
 | `compare.py` | builds `report.html`: real value / verdict / what the model saw |
 | `logs/decisions.jsonl` | every classifier verdict with plaintext; local only |
 | `viewer.py` | split-screen operator view on 127.0.0.1:8712; local only |
 | `mirror.py` | anonymising proxy on 127.0.0.1:8714; the clickable mirror |
+| `ainonymous` | one entry point: status, check, metrics, whois, rotate, run |
+| `deployment.example.json` | a deployment is a file; every line is a disclosure decision |
+| `ops/*.service`, `ops/*.timer` | user units: supervision, health, daily rotation |
+| `docs/RUNBOOK.md` | what to do when something is wrong |
 | `start.sh` / `stop.sh` | run or stop app + gateway + vault + viewer together |
 | `logs/egress.log` | verbatim record of everything the remote model received |

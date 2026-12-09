@@ -1,0 +1,51 @@
+# Supervision for the gateway. Install as a USER unit, not a system one: this
+# runs as the operator, holds the operator's credentials, and has no business
+# running as root.
+#
+#   mkdir -p ~/.config/systemd/user
+#   cp ops/*.service ops/*.timer ~/.config/systemd/user/
+#   systemctl --user daemon-reload
+#   systemctl --user enable --now ainonymous ainonymous-health.timer \
+#                                 ainonymous-rotate.timer
+#
+# What this supervises and what it does not, because the difference matters:
+# the gateway starts the vault and the verifier as its own children, so they
+# live and die inside this unit's cgroup. A crash of the verifier does NOT
+# bring the gateway down -- it makes the gateway fail closed, which is correct
+# but silent, so ainonymous-health.timer is what notices. Running the vault and
+# the verifier as units of their own, each with its own socket and its own uid,
+# is the next step and is what P2 still owes.
+[Unit]
+Description=ainonymous pseudonymising browser gateway
+Documentation=file:%h/ainonymous/docs/RUNBOOK.md
+After=network.target
+
+[Service]
+Type=simple
+WorkingDirectory=%h/ainonymous
+ExecStart=%h/ainonymous/.venv/bin/python gateway/gw.py serve
+ExecStop=%h/ainonymous/stop.sh
+Restart=on-failure
+RestartSec=5
+# A gateway that cannot start must stay down rather than flap: every restart
+# re-reads the deployment file, and a misconfigured origin would mean a
+# browser pointed somewhere it should not be.
+StartLimitIntervalSec=300
+StartLimitBurst=5
+# Belt and braces alongside the network namespace (§3.25): systemd can take
+# the network away from this unit too, on a host where the browser does not
+# need it. Commented out because the gateway drives a browser that DOES need
+# the target, through the proxy -- turn it on for the broker, not for this.
+# PrivateNetwork=yes
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=read-only
+ReadWritePaths=%h/ainonymous/logs %h/ainonymous/out
+ProtectSystem=strict
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+MemoryDenyWriteExecute=no
+
+[Install]
+WantedBy=default.target

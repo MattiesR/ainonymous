@@ -1,0 +1,10 @@
+[Unit]
+Description=rotate the ainonymous audit ledger daily
+
+[Timer]
+OnCalendar=daily
+Persistent=true
+RandomizedDelaySec=15min
+
+[Install]
+WantedBy=timers.target

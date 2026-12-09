@@ -15,7 +15,10 @@ Two rules the ledger exists to enforce on ourselves:
   message?" without holding the message. HMAC with a per-session key so a
   digest cannot be confirmed by guessing the plaintext offline either.
 * It is opened append-only and never rewritten in place. Rotation is a new
-  file whose first record carries the previous file's final hash.
+  file whose first record carries the previous file's final MAC, so the chain
+  continues across files and `verify_series()` walks the whole history. A
+  rotation that started a fresh chain would turn every rotation into a place
+  where records can be dropped without trace.
 
 A hash chain cannot, on its own, notice that its own tail was cut off: a
 truncated chain is a valid shorter chain. The test suite found exactly that.
@@ -119,6 +122,106 @@ class Ledger:
         return {"seq": self.seq, "mac": self.prev}
 
 
+def rotate(path, keep=None):
+    """Close this ledger file and start the next, continuing the chain.
+
+    The old file becomes path.1 (and the previous path.1 becomes path.2, and so
+    on), and the new file opens with a `rotated` record carrying the closed
+    file's final MAC and sequence. Nothing is lost and nothing is re-keyed: the
+    sequence numbers keep counting, so a gap is still a gap.
+    """
+    if not os.path.exists(path):
+        return None
+    led = Ledger(path)
+    closing = led.head()
+    n = 1
+    while os.path.exists(f"{path}.{n}"):
+        n += 1
+    for i in range(n, 0, -1):
+        src = path if i == 1 else f"{path}.{i - 1}"
+        # the head file moves with its ledger: it is that file's anchor, and
+        # leaving it behind makes every older file report "no head recorded"
+        for suffix in ("", ".head"):
+            if os.path.exists(src + suffix):
+                os.replace(src + suffix, f"{path}.{i}{suffix}")
+    led2 = Ledger(path, key=led.key)
+    led2.prev, led2.seq = closing["mac"], closing["seq"]
+    led2.append("rotated", from_seq=closing["seq"], from_mac=closing["mac"],
+                file=f"{os.path.basename(path)}.1")
+    if keep:
+        for i in range(keep + 1, n + 2):
+            for suffix in ("", ".head"):
+                old = f"{path}.{i}{suffix}"
+                if os.path.exists(old):
+                    os.unlink(old)
+    return led2.head()
+
+
+def verify_series(path, key=None):
+    """Verify the whole history: the rotated files, oldest first, then the live
+    one, checking that each file's first record continues the previous file."""
+    files = []
+    n = 1
+    while os.path.exists(f"{path}.{n}"):
+        files.append(f"{path}.{n}")
+        n += 1
+    files.reverse()                      # oldest first
+    files.append(path)
+    if key is None and os.path.exists(path + ".key"):
+        # one key for the whole history: a rotated file keeps the key it was
+        # written with, and looking for a per-file keyfile found none
+        key = bytes.fromhex(open(path + ".key").read().strip())
+    total, problems, prev_head = 0, [], None
+    for f in files:
+        if f == path:
+            cnt, probs = verify(f, key=key)
+        else:
+            # a rotated file's head file travels with it
+            cnt, probs = verify(f, key=key,
+                                expect_head=_head_of(f))
+        total += cnt
+        problems += [f"{os.path.basename(f)}: {p}" for p in probs]
+        if prev_head is not None:
+            first = _first_record(f)
+            if not first:
+                problems.append(f"{os.path.basename(f)}: no records")
+            elif first.get("ev") != "rotated" or first.get("from_mac") != prev_head:
+                problems.append(
+                    f"{os.path.basename(f)}: does not continue the previous "
+                    f"file (expected a rotated record carrying "
+                    f"{str(prev_head)[:12]}...)")
+        prev_head = _last_mac(f)
+    return total, problems
+
+
+def _head_of(path):
+    try:
+        return json.load(open(path + ".head"))
+    except Exception:
+        return None
+
+
+def _first_record(path):
+    for line in open(path):
+        if line.strip():
+            try:
+                return json.loads(line)
+            except Exception:
+                return None
+    return None
+
+
+def _last_mac(path):
+    mac = None
+    for line in open(path):
+        if line.strip():
+            try:
+                mac = json.loads(line).get("mac", mac)
+            except Exception:
+                pass
+    return mac
+
+
 def verify(path, key=None, expect_head=None):
     """Walk the chain, then hold its end against the recorded head.
 
@@ -133,6 +236,14 @@ def verify(path, key=None, expect_head=None):
     prev, seq, n, problems = GENESIS, 0, 0, []
     if not os.path.exists(path):
         return 0, ["no ledger file"]
+    # A file that was rotated into starts with a `rotated` record naming the
+    # closed file's final MAC and sequence, and the chain continues from
+    # there. Seeding from it is safe because that record's own MAC covers
+    # those fields: a forged continuation needs the key.
+    first = _first_record(path)
+    if first and first.get("ev") == "rotated":
+        prev = first.get("from_mac", GENESIS)
+        seq = int(first.get("from_seq", 0))
     for i, line in enumerate(open(path), 1):
         line = line.strip()
         if not line:
@@ -175,9 +286,14 @@ def verify(path, key=None, expect_head=None):
 
 if __name__ == "__main__":
     import sys
-    p = sys.argv[1] if sys.argv[1:] else os.path.join(
+    args = [a for a in sys.argv[1:] if not a.startswith("--")]
+    p = args[0] if args else os.path.join(
         os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "logs", "ledger.jsonl")
-    n, probs = verify(p)
+    if "--rotate" in sys.argv:
+        head = rotate(p, keep=int(os.environ.get("LEDGER_KEEP", "8")))
+        print(f"rotated; the new file continues at #{(head or {}).get('seq')}")
+        raise SystemExit(0)
+    n, probs = (verify_series(p) if "--series" in sys.argv else verify(p))
     print(f"{n} records")
     for x in probs:
         print("  " + x)

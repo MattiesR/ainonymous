@@ -1,0 +1,13 @@
+# Notices the failure modes that are silent by design. A verifier that has
+# died makes the gateway refuse every message -- correct, and invisible until
+# someone looks.
+[Unit]
+Description=ainonymous health check
+Documentation=file:%h/ainonymous/docs/RUNBOOK.md
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/ainonymous
+# exit 0 healthy, 1 degraded, 2 broken. Only `broken` restarts anything:
+# degraded means a human should read it, not that a process should be killed.
+ExecStart=/bin/sh -c '%h/ainonymous/ainonymous check; test $? -lt 2 || systemctl --user restart ainonymous'

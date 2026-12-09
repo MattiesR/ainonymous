@@ -142,6 +142,13 @@ class VaultClient:
         itself is digested there and not kept."""
         self.call("record", ev=event, fields=fields, digest=_digest or {})
 
+    def whois(self, token, who="operator"):
+        r = self.call("whois", token=token, who=who)
+        return r.get("value"), r.get("why", "")
+
+    def rotate_ledger(self, who="operator"):
+        return self.call("rotate_ledger", who=who)
+
     def ledger_status(self):
         return self.call("ledger_status")
 

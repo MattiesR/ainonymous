@@ -1,0 +1,265 @@
+#!/usr/bin/env python3
+"""
+ainonymous -- one entry point for the lot.
+
+    ./ainonymous setup                 create the venv and check prerequisites
+    ./ainonymous start [--warm]        app, gateway, vault, verifier, viewer
+    ./ainonymous stop
+    ./ainonymous status                what is running
+    ./ainonymous check                 health, with an exit code a supervisor
+                                       can use: 0 healthy, 1 degraded, 2 broken
+    ./ainonymous metrics               Prometheus textfile format
+    ./ainonymous posture               enforced / conventional / absent
+    ./ainonymous review [...]          the vocabulary review queue
+    ./ainonymous provision [...]       warm the classifier cache, pack it
+    ./ainonymous whois '[PERSON_004]'  re-identify, and record that you did
+    ./ainonymous rotate                rotate the ledger, apply retention
+    ./ainonymous test                  the suites
+    ./ainonymous run <command...>      a model-facing command, in a namespace
+                                       with no network
+
+`run` is how the model's commands are meant to be issued: ./ainonymous run view
+is ./gwc view with the network taken away (§3.25).
+"""
+import json, os, socket, subprocess, sys, time
+
+ROOT = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.join(ROOT, "gateway"))
+RUN = os.environ.get("XDG_RUNTIME_DIR", "/tmp")
+LOGS = os.path.join(ROOT, "logs")
+PY_ = os.path.join(ROOT, ".venv", "bin", "python")
+
+SOCKS = {"gateway": os.path.join(RUN, "privacy-gw.sock"),
+         "operator": os.path.join(RUN, "privacy-gw-local.sock"),
+         "vault": os.path.join(RUN, "privacy-vault.sock"),
+         "verifier": os.path.join(RUN, "privacy-verify.sock"),
+         "egress": os.path.join(RUN, "privacy-egress.sock")}
+
+
+def sh(*args, **kw):
+    return subprocess.run(list(args), cwd=ROOT, **kw)
+
+
+def gwl(cmd, timeout=90):
+    try:
+        return sh(os.path.join(ROOT, "gwl"), *cmd.split(), capture_output=True,
+                  text=True, timeout=timeout).stdout.strip()
+    except Exception as e:
+        return f"(unreachable: {type(e).__name__})"
+
+
+def alive(path):
+    if not os.path.exists(path):
+        return False
+    try:
+        s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        s.settimeout(5)
+        s.connect(path)
+        s.close()
+        return True
+    except OSError:
+        return False
+
+
+def status():
+    import config
+    print(f"origin : {config.ORIGIN}")
+    print(f"mode   : {config.MODE}  (k_anon {config.K_ANON}, "
+          f"ordinals<={config.MAX_ORDINAL}, prose<={config.MAX_PROSE_RUN})")
+    print(f"packs  : {','.join(config.PACKS)}")
+    print(f"config : {config.CONFIG_FILE if config.FILE else '(defaults)'}")
+    print()
+    for name, path in SOCKS.items():
+        pid = ""
+        if os.path.exists(path + ".pid"):
+            pid = f"  pid {open(path + '.pid').read().strip()}"
+        print(f"  {'up  ' if alive(path) else 'DOWN'}  {name:9s} {path}{pid}")
+    for name in ("app", "mirror", "viewer"):
+        pidf = os.path.join(LOGS, f"{name}.pid")
+        up = False
+        if os.path.exists(pidf):
+            up = os.path.exists(f"/proc/{open(pidf).read().strip()}")
+        print(f"  {'up  ' if up else 'DOWN'}  {name}")
+    return 0
+
+
+def check():
+    """Health, as an exit code. 0 healthy, 1 degraded, 2 broken."""
+    problems, warnings = [], []
+    if not alive(SOCKS["gateway"]):
+        problems.append("the gateway is not answering")
+    if not alive(SOCKS["vault"]):
+        problems.append("the vault is not answering: nothing can be "
+                        "pseudonymised")
+    v = gwl("__verify")
+    if not v.startswith("{"):
+        problems.append("the verifier is not answering: the gateway is "
+                        "failing closed, so nothing can be emitted")
+    led = gwl("__ledger")
+    if "intact" not in led:
+        problems.append(f"audit chain: {led.splitlines()[-1] if led else 'unknown'}")
+    if not alive(SOCKS["egress"]):
+        warnings.append("the egress proxy's unix socket is absent: a browser "
+                        "in a namespace would have no way out")
+    man = gwl("__manifest")
+    try:
+        m = json.loads(man)
+        if m.get("verifier_rejections", 0):
+            warnings.append(f"{m['verifier_rejections']} verifier rejection(s) "
+                            f"this session: the encoder and the verifier "
+                            f"disagree, which is a bug, not a defence working")
+        if m.get("egress_blocks", 0):
+            warnings.append(f"{m['egress_blocks']} egress block(s): the guard "
+                            f"refused one of our own views")
+        if m.get("registry_pending", 0) > 50:
+            warnings.append(f"{m['registry_pending']} literals waiting for "
+                            f"review (./ainonymous review)")
+    except Exception:
+        pass
+    for p in problems:
+        print(f"  BROKEN    {p}")
+    for w in warnings:
+        print(f"  DEGRADED  {w}")
+    if not problems and not warnings:
+        print("  healthy")
+    print(f"\n  {len(problems)} broken, {len(warnings)} degraded")
+    return 2 if problems else (1 if warnings else 0)
+
+
+def metrics():
+    """Prometheus textfile format: counters only, no values, ever."""
+    out = []
+
+    def m(name, help_, value, typ="gauge"):
+        out.append(f"# HELP ainonymous_{name} {help_}")
+        out.append(f"# TYPE ainonymous_{name} {typ}")
+        out.append(f"ainonymous_{name} {value}")
+
+    import config
+    try:
+        st = json.loads(gwl("__stats"))
+    except Exception:
+        st = {}
+    try:
+        man = json.loads(gwl("__manifest"))
+    except Exception:
+        man = {}
+    m("up", "1 if the gateway answers", int(alive(SOCKS["gateway"])))
+    m("verifier_up", "1 if the independent verifier answers",
+      int(gwl("__verify").startswith("{")))
+    m("vault_entries", "values held locally (never their contents)",
+      st.get("vault", 0))
+    m("classifier_calls", "strings judged by the local model this session",
+      st.get("calls", 0), "counter")
+    m("classifier_cached", "verdicts in the cache", st.get("cached", 0))
+    m("egress_blocks", "views the guard refused", st.get("blocked", 0), "counter")
+    m("verifier_rejections", "messages the verifier refused",
+      man.get("verifier_rejections", 0), "counter")
+    m("prose_words", "page-authored words in the last view",
+      man.get("prose_words", 0))
+    m("registry_pending", "literals waiting for operator review",
+      man.get("registry_pending", 0))
+    m("registry_approved", "literals that may cross verbatim",
+      man.get("registry_approved", 0))
+    m("strict_mode", "1 if pseudonyms are re-randomised per snapshot",
+      int(config.STRICT))
+    print("\n".join(out))
+    return 0
+
+
+def rotate():
+    import config
+    path = os.path.join(LOGS, "ledger.jsonl")
+    if alive(SOCKS["vault"]):
+        # ask the owner. Rotating the file from here while the vault is
+        # running moves it under the one process that is appending to it, and
+        # the chain breaks on the next record -- which is exactly what the
+        # first version of this did.
+        print(gwl("__rotate", timeout=120))
+    else:
+        from ledger import rotate as rot, verify_series
+        head = rot(path, keep=int(os.environ.get("LEDGER_KEEP", "8")))
+        print(f"the vault is down, so rotated directly; the chain continues "
+              f"at #{(head or {}).get('seq')}")
+        n, probs = verify_series(path)
+        print(f"  history: {n} records, "
+              + ("intact" if not probs else f"PROBLEMS {probs[:2]}"))
+
+    # the plaintext logs are a different question: they hold page values, so
+    # retention is a privacy control and not housekeeping
+    if config.RETAIN_DAYS:
+        cutoff = time.time() - config.RETAIN_DAYS * 86400
+        for name in ("decisions.jsonl", "local.log", "egress.log"):
+            p = os.path.join(LOGS, name)
+            if os.path.exists(p) and os.path.getmtime(p) < cutoff:
+                os.unlink(p)
+                print(f"  removed {name} (older than "
+                      f"{config.RETAIN_DAYS} days)")
+    else:
+        print("  retain_days is 0, so the operator logs are kept forever. "
+              "logs/decisions.jsonl\n  is a verbatim record of every string "
+              "this system has judged -- decide that\n  deliberately in "
+              "deployment.json.")
+    return 0
+
+
+def main():
+    if len(sys.argv) < 2:
+        print(__doc__)
+        return 2
+    cmd, rest = sys.argv[1], sys.argv[2:]
+    if cmd in ("-h", "--help", "help"):
+        print(__doc__)
+        return 0
+    if cmd == "setup":
+        return sh(os.path.join(ROOT, "setup.sh"), *rest).returncode
+    if cmd == "start":
+        return sh(os.path.join(ROOT, "start.sh"), *rest).returncode
+    if cmd == "stop":
+        return sh(os.path.join(ROOT, "stop.sh"), *rest).returncode
+    if cmd == "status":
+        return status()
+    if cmd == "check":
+        return check()
+    if cmd == "metrics":
+        return metrics()
+    if cmd == "rotate":
+        return rotate()
+    if cmd == "posture":
+        return sh(PY_, os.path.join(ROOT, "posture.py"), *rest).returncode
+    if cmd == "review":
+        return sh(PY_, os.path.join(ROOT, "review.py"), *rest).returncode
+    if cmd == "provision":
+        return sh(PY_, os.path.join(ROOT, "provision.py"), *rest).returncode
+    if cmd == "whois":
+        if not rest:
+            print("usage: ./ainonymous whois '[PERSON_004]'")
+            return 2
+        print(gwl(f"__whois {rest[0]}"))
+        return 0
+    if cmd == "run":
+        return sh(os.path.join(ROOT, "isolate.sh"),
+                  os.path.join(ROOT, "gwc"), *rest).returncode
+    if cmd == "test":
+        suites = ["guard", "cohort", "vocab", "verify", "ledger", "verifyd",
+                  "doc", "registry", "packs", "strict", "ops"]
+        bad = []
+        for t in suites:
+            r = sh(PY_, os.path.join(ROOT, f"{t}_test.py"),
+                   capture_output=True, text=True)
+            last = (r.stdout or r.stderr).strip().splitlines()[-1:] or [""]
+            print(f"  {'PASS' if r.returncode == 0 else 'FAIL'}  {t:9s} {last[0]}")
+            if r.returncode:
+                bad.append(t)
+        print(f"\n  {len(suites) - len(bad)}/{len(suites)} suites pass"
+              + (f"; failed: {', '.join(bad)}" if bad else ""))
+        print("  (canary_test, egress_test, netns_test and quality_test need "
+              "a running stack\n   or start their own -- see docs/RUNBOOK.md)")
+        return 1 if bad else 0
+    print(f"unknown command: {cmd}\n")
+    print(__doc__)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())
