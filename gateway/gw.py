@@ -887,6 +887,7 @@ class Gateway:
             # a silent control is indistinguishable from a working one in the
             # output alone.
             m = dict(getattr(self, "manifest", {}))
+            m.update(getattr(self, "timing", {}))
             m["prose_words"] = self.prose_words
             m["verifier_rejections"] = self.rejected
             m["verifier_alive"] = 1 if self.verifier.stats() else 0
@@ -959,8 +960,22 @@ class Gateway:
                 self.led.append("crawl_delay", seconds=round(wait, 1))
                 time.sleep(min(wait, 60))
             self._last_nav = time.time()
+            # Where the time goes, reported in the manifest. An operator
+            # asking "why is this page slow" should not have to profile it,
+            # and neither should I: three walls in a row were somewhere other
+            # than where I guessed (§3.37).
+            t0 = time.time()
             self.br.goto(url)
-            return self.emit(self.render(self.br.snapshot()))
+            t1 = time.time()
+            snap = self.br.snapshot()
+            t2 = time.time()
+            out = self.render(snap)
+            t3 = time.time()
+            self.timing = {"ms_goto": int((t1 - t0) * 1000),
+                           "ms_snapshot": int((t2 - t1) * 1000),
+                           "ms_render": int((t3 - t2) * 1000),
+                           "nodes": len(snap.get("nodes") or [])}
+            return self.emit(out)
         if cmd == "view":
             return self.emit(self.render(self.br.snapshot()))
         if cmd == "click":

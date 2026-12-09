@@ -85,6 +85,25 @@ check("the lexicon is a closed set", isinstance(LEXICON, set) and len(LEXICON) >
 # lexicon, and the boundary then refused our own refusal -- the model is told
 # nothing at all, which is the worst of the three outcomes. gw.MSG names them
 # so this can check them.
+# Every value the grammar's closed vocabularies permit must be sayable. A
+# real page carried type=hidden, which doc.py allows and this lexicon had
+# never heard of, so the verifier refused the view -- a whole page lost to two
+# files holding the same list. The lists live in doc.py now and this asserts
+# the join.
+print("\nthe grammar's closed vocabularies are all verifiable")
+import doc as _D
+for _label, _vocab in (("input type", _D.INPUT_TYPES),
+                       ("url scheme", _D.SCHEMES),
+                       ("file extension", _D.EXTENSIONS)):
+    _bad = []
+    for _v in sorted(_vocab):
+        _probs, _ = verify(f"[e1] input  type={_v}", set(), set(),
+                           "http://127.0.0.1:8711")
+        if _probs:
+            _bad.append(_v)
+    check(f"  every {_label} the grammar permits", bool(_bad), False,
+          label=f"{len(_vocab)} values" if not _bad else f"missing {_bad[:4]}")
+
 print("\nthe gateway's own fixed replies")
 from messages import MSG as _msgs           # noqa: E402
 

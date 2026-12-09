@@ -77,7 +77,13 @@ check("strict mode refuses shape-verified literals",
 rs.approved.add("case_id")
 check("  operator approval still honoured in strict mode", rs.allows("case_id"), True)
 
-# state survives a restart, and the page can never promote itself
+# State survives a restart -- after a flush. The review queue is written on
+# flush now rather than per candidate, because rewriting it whole for every
+# literal on a page is quadratic in the literals on that page (§3.37). The
+# vault flushes before anything is emitted, so in the running system the queue
+# is on disk constantly; a caller using the registry directly has to say so.
+r.flush()
+
 r2 = Registry(os.path.join(d, "vocab.json"), os.path.join(d, "pending.json"))
 check("approvals survive a restart", r2.allows("case_id"), True)
 check("pending survives a restart", "Margot Lambrechts" in r2.pending, True)

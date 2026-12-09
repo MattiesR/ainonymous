@@ -93,6 +93,17 @@ FILENAME = re.compile(r"^export-\d{1,6}\.csv$")
 # disclosure is explicit and tunable: anything larger must be a magnitude
 # bucket. On a small population a count can still identify -- a deployment
 # that cares sets MAX_ORDINAL=0 and reads [MAG_1e0] instead.
+# The closed vocabularies the grammar may emit, from the grammar itself
+# rather than copied here. A real page carried `type=hidden` -- which
+# doc.INPUT_TYPES permits and this lexicon had never heard of -- and the
+# verifier refused the whole view. Two files holding the same list is how
+# that happens; one file holding it is how it stops (§3.38).
+try:
+    from doc import INPUT_TYPES, SCHEMES, EXTENSIONS
+    CLOSED = set(INPUT_TYPES) | set(SCHEMES) | set(EXTENSIONS)
+except ImportError:
+    CLOSED = set()
+
 try:
     from config import MAX_ORDINAL          # one default, shared (§3.21)
 except ImportError:                          # importable on its own for tests
@@ -163,6 +174,8 @@ def _unknown(text, vault_tokens, approved, origin, extra_ok=()):
     problems = []
     for line, w in words(text):
         if w in LEXICON or w.lower() in LEXICON:
+            continue
+        if w.lower() in CLOSED:
             continue
         if REF.match(w) or MAG.match(w) or HINT.match(w) or FILENAME.match(w):
             continue

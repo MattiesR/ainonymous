@@ -14,7 +14,7 @@ page's only route off the machine. The outbound message is a typed document whos
 validate themselves, so page text has no representation in it. Measured state:
 22/22 canary channels withheld, 5/5 controls asserted on a cold render, twelve unit suites plus six
 integration suites green, the blind harvest benchmark at 45/45 on a freshly seeded site,
-audit chain intact. Thirty-seven findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
+audit chain intact. Thirty-nine findings are recorded in §3; the ones that changed the architecture rather than the code are §3.13
 (structure over discipline), §3.16 (the browser leaks too), §3.18 (a suite can
 pass without testing anything), §3.19 and §3.21 (a check must not
 source its reference data — by argument, file or default — from the thing it
@@ -1110,12 +1110,77 @@ vault's full-map rewrite per mint ~3-6s, and the socket round trips ~8s.
 Those sum to about twenty seconds, so something else dominates and a profile
 is running.
 
-This is worth stating before the cause is known, because the shape of the
-finding is already clear and it is not the one I expected: **the local model
-was the obvious bottleneck and it is not the only one.** A design whose cost
-per string is fine at 25 strings a page can be unusable at 1,900, and the only
-way to know is to point it at something real -- which is exactly what §3.11
-said after the first live run, two of these walls ago.
+**The cause, found by profiling rather than by guessing.** Every derived index
+in the vault was invalidated by `len(rev)` changing -- so a page minting n
+pseudonyms rebuilt each index n times, and the whole pseudonym map was
+rewritten to JSON on every single mint. The profile put 197 of 226 seconds in
+`json.dump`, from 1,511 saves of a growing file. Two changes:
+
+- **indexes maintained on insert** rather than rebuilt on read: the in-process
+  render of 1,800 strings went from 3.81s to **0.31s**, and 6,400 strings now
+  costs 1.77s;
+- **durability batched to the flush**, where the flush is any question the
+  egress guard or the verifier asks -- so a pseudonym and its ledger record
+  are on disk before any message naming it can be emitted, which is the
+  property that makes deferral safe rather than merely fast. Minting over the
+  socket went from 3.75ms to **0.1ms** per pseudonym, and the ledger's one
+  fsync per mint became one per batch.
+
+The measured result on the real page: **3,383 elements, 6,440 strings, 3
+seconds** with `classify=off`, zero egress blocks, zero verifier rejections.
+The same page with `classify=sync` would be about an hour and a half. What
+`off` costs on a page that size is a **review queue of 1,595 candidates** --
+which is the registry's job and `provision.py`'s, and is at least a queue
+rather than a wait.
+
+Three guesses, three wrong places. The local model was the obvious bottleneck
+and was not the only one; the vault's durability was the next obvious one and
+was worth 15 seconds of 110; the index rebuilds nobody would look at were the
+wall. A design whose cost per string is fine at 25 strings a page can be
+unusable at 6,000, and the only way to find that out is to point it at
+something real -- which is what §3.11 said after the first live run, several
+walls ago.
+
+### 3.38 Two files holding the same list
+
+A real page carried `<input type="hidden">`. `doc.INPUT_TYPES` permits
+`hidden` -- it is in the HTML specification -- and the verifier's lexicon had
+never heard of it, so the verifier refused **the whole view**: 3,383 elements
+lost to one word, on a page where every real form has a hidden field. My test
+app has no hidden inputs, which is why four months of canaries, fuzzing and
+injection corpora never saw it.
+
+The fault is not the missing word. It is that the closed vocabularies the
+grammar may emit were written down in two places: `doc.py` decides what can be
+said, `verify.py` decided what may be heard, and nothing held them together.
+The verifier now imports those vocabularies from the grammar, and
+`verify_test.py` asserts the join -- every value `INPUT_TYPES`, `SCHEMES` and
+`EXTENSIONS` permit must verify, all 44 of them.
+
+**Implication:** when two components must agree on a list, one of them owns it
+and the other imports it. A test that checks the join is the second-best
+answer; two hand-maintained copies is not an answer at all.
+
+### 3.39 A harness that cannot say why it got nothing
+
+Three successive runs against a real page reported *"no answer within 110s"*,
+so I profiled the render. The render was never reached: a previous run's
+gateway still held the egress proxy's port, the new gateway died in its
+constructor with `Address already in use`, and the runner -- which sent its
+subject's stderr to `/dev/null` and caught `OSError` alongside the timeout --
+reported a dead process as a slow one.
+
+That is the third time a harness in this project has misreported its own
+failure (§3.18 twice, and this). The fixes are the same each time and worth
+stating as a rule rather than rediscovering: **keep the subject's stderr and
+show it**, **notice when the subject has exited rather than waiting for a
+timeout**, and **free your own ports before you bind them** -- which
+`canary_test.py` had already learned, in this exact way, and nothing carried
+the lesson across.
+
+**Implication:** a measurement harness is a diagnostic instrument, and an
+instrument that reports the wrong failure costs more than no instrument. Mine
+cost an afternoon of profiling the wrong thing.
 
 ## 4. Target architecture
 

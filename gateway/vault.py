@@ -69,7 +69,29 @@ class Vault:
             self.counts = d["counts"]
             self.epoch = d.get("epoch", 0)
 
-    def save(self):
+    # How many mints may go unwritten. The whole map is rewritten on each
+    # save, so writing on every mint is quadratic in the number of strings on
+    # a page: a profile of one real listing page spent 197 of 226 seconds in
+    # json.dump, from 1,511 saves (§3.37). The bound on the risk is what
+    # makes this safe: nothing the model can act on is emitted before
+    # flush(), because the egress guard asks the vault a question first and
+    # every such question flushes.
+    SAVE_EVERY = int(os.environ.get("VAULT_SAVE_EVERY", "128"))
+
+    def save(self, force=False):
+        """Mark the map dirty, and write it when it is worth writing."""
+        self._unsaved = getattr(self, "_unsaved", 0) + 1
+        if not force and self._unsaved < self.SAVE_EVERY:
+            return
+        self.flush()
+
+    def flush(self):
+        if not getattr(self, "_unsaved", 0):
+            return
+        self._unsaved = 0
+        self._write()
+
+    def _write(self):
         with open(self.path, "w") as f:
             json.dump({"rev": self.rev,
                        "fwd": {"\x00".join(str(x) for x in k): v
@@ -104,8 +126,30 @@ class Vault:
             tok = f"[{kind}_{n:03d}]"
             self.fwd[key] = tok
             self.rev[tok] = real
+            self._index(kind, real, tok)
             self.save()
             return tok
+
+    def _index(self, kind, real, tok):
+        """Keep the derived indexes current instead of rebuilding them.
+
+        Every index here used to be invalidated by `len(self.rev)` changing,
+        which means a page that mints n pseudonyms rebuilds each index n times:
+        quadratic in the strings on the page, and a real page has thousands
+        (§3.37). Updating them on insert is the same information at O(1).
+        """
+        if hasattr(self, "_known"):
+            self._known[real] = tok
+            self._known_n = len(self.rev)
+        if hasattr(self, "_held"):
+            self._held.add(real)
+            self._held_n = len(self.rev)
+            self._candidates = None
+        if hasattr(self, "_shape_cache") and kind != "SECRET":
+            sh = shape(real)
+            if sh:
+                self._shape_cache.setdefault(sh, (kind, tok))
+            self._shape_n = len(self.rev)
 
     def real_for(self, token):
         return self.rev.get(token)
@@ -126,6 +170,7 @@ class Vault:
         if getattr(self, "_held_n", -1) != len(self.rev):
             self._held = {r.strip() for r in self.rev.values()}
             self._held_n = len(self.rev)
+            self._candidates = None
         real = (real or "").strip()
         return bool(real) and real in self._held
 
@@ -187,8 +232,14 @@ class Vault:
           rewritten inside a longer unrelated word.
         """
         self.held("")                       # refresh the index
-        candidates = [r for r in sorted(self._held, key=len, reverse=True)
-                      if len(r) >= 4]
+        # the candidate list is sorted longest-first so a longer held value
+        # wins over a shorter one it contains. Sorting it per call is one more
+        # per-string cost that a page with thousands of strings cannot afford.
+        if getattr(self, "_candidates", None) is None:
+            self._candidates = [r for r in sorted(self._held, key=len,
+                                                  reverse=True)
+                                if len(r) >= 4]
+        candidates = self._candidates
         if not candidates:
             return (text, False)
 

@@ -139,7 +139,24 @@ class Registry:
         except Exception:
             return default
 
+    def flush(self):
+        """Write the review queue if anything was added since the last one."""
+        if getattr(self, "_pending_dirty", False):
+            self._pending_dirty = False
+            self._write(self.pending_path, self.pending)
+
     def _save(self, path, value):
+        # The queue is rewritten whole, so writing it per candidate is
+        # quadratic in the candidates on a page (§3.37). Approvals still go
+        # straight to disk -- they change what may cross -- while the queue,
+        # which changes only what a human will be asked about, waits for the
+        # flush the vault performs before anything is emitted.
+        if path == self.pending_path:
+            self._pending_dirty = True
+            return
+        self._write(path, value)
+
+    def _write(self, path, value):
         tmp = path + ".tmp"
         with open(tmp, "w") as f:
             json.dump(value, f, indent=1, sort_keys=True)

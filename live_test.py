@@ -39,6 +39,24 @@ PORTS = {"EGRESS_PORT": "8729", "CDP_PORT": "9345"}
 LINK = re.compile(r"\[(e\d+)\] link  '([^']*)'  -> (\S+)")
 
 
+def free_port(port):
+    """Stop whatever still holds one of this runner's own ports.
+
+    A previous run's gateway outlives its sockets and keeps the egress proxy
+    port, so the next gateway dies in its constructor -- and every command
+    then looks like a timeout. canary_test.py learned this already; this
+    runner had to learn it again, and three successive "timeouts" were a
+    stale process the whole time. By pid from `ss`, never by pkill -f.
+    """
+    out = subprocess.run(f"ss -lptnH 'sport = :{port}'", shell=True,
+                         capture_output=True, text=True).stdout
+    for m in re.finditer(r"pid=(\d+)", out):
+        try: os.kill(int(m.group(1)), 15)
+        except OSError: pass
+    if out.strip():
+        time.sleep(1.5)
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith("-")]
     if not args:
@@ -52,7 +70,11 @@ def main():
     subprocess.run([PY_, "-c", "import sys; sys.path.insert(0, 'gateway'); "
                     f"from browser import close_stale; close_stale({PORTS['CDP_PORT']})"],
                    cwd=ROOT, capture_output=True)
+    free_port(int(PORTS["EGRESS_PORT"]))
     for p in SOCKS.values():
+        if os.path.exists(p + ".pid"):
+            try: os.kill(int(open(p + ".pid").read().strip()), 15)
+            except (OSError, ValueError): pass
         try: os.unlink(p)
         except OSError: pass
     tmp = tempfile.mkdtemp()
@@ -66,12 +88,22 @@ def main():
                CACHE_PATH=os.path.join(tmp, "clf-cache.json"))
     print(f"origin : {origin}\nstart  : {path}\npacks  : "
           f"{env['DETECTOR_PACKS']}\n")
+    # Keep the gateway's stderr: a harness that cannot say why it got nothing
+    # sends you looking in the wrong place. Mine reported "no answer within
+    # 110s" for a gateway that had died in its constructor, and I spent that
+    # time profiling a render that was never reached.
+    errf = open(os.path.join(tempfile.mkdtemp(), "gw.err"), "w+")
     proc = subprocess.Popen([PY_, "gateway/gw.py", "serve"], cwd=ROOT, env=env,
-                            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                            stdout=subprocess.DEVNULL, stderr=errf)
     for _ in range(200):
-        if os.path.exists(SOCKS["GW_SOCK"]):
+        if os.path.exists(SOCKS["GW_SOCK"]) or proc.poll() is not None:
             break
         time.sleep(0.25)
+    if proc.poll() is not None:
+        errf.flush(); errf.seek(0)
+        print("the gateway did not start:\n  "
+              + "\n  ".join(errf.read().strip().splitlines()[-4:]))
+        return 1
 
     # A per-command bound, not just a per-run one. The budget was checked
     # between pages, and one real page blew straight past it: a gov.uk listing

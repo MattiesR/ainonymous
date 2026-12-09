@@ -217,25 +217,50 @@ class VaultService:
             return {"approved": True, "text": s, "token": None}
         tok = self.v.token_for(kind, s)
         if self.led:
-            self.led.append("mint", token=tok, kind=kind,
-                            value_digest=self.led.digest(s))
+            self.led.append_buffered("mint", token=tok, kind=kind,
+                                     value_digest=self.led.digest(s))
         return {"approved": False, "text": tok, "token": tok}
 
+    def flush(self):
+        """Make everything deferred durable: the map, the ledger, the queue."""
+        self.v.flush()
+        if self.led:
+            self.led.flush()
+        if getattr(self, "_schema_dirty", False):
+            self._schema_dirty = False
+            self._write_schema()
+        if getattr(self.registry, "flush", None):
+            self.registry.flush()
+
     def _save_schema(self):
+        self._schema_dirty = True
+
+    def _write_schema(self):
         tmp = self.schema_path + ".tmp"
         with open(tmp, "w") as f:
             json.dump(sorted(self.schema), f, indent=1)
         os.replace(tmp, self.schema_path)
 
     # ---------- the pseudonym path ----------
+    # Operations that only add a pseudonym may leave the write for later; the
+    # rest flush first, and that is what keeps the deferral honest. The egress
+    # guard asks `scan` before anything is emitted, and the verifier asks
+    # `tokens`, so by the time a message naming a pseudonym can reach the
+    # model, the pseudonym and its ledger record are on disk (§3.37).
+    DEFERRABLE = {"token_for", "consider", "known", "kind_of", "held",
+                  "substitute", "shapes", "signatures"}
+
     def handle(self, req):
         op = req.get("op")
         v = self.v
+        if op not in self.DEFERRABLE:
+            self.flush()
         if op == "token_for":
             tok = v.token_for(req["kind"], req["real"])
             if self.led and req.get("record", True):
-                self.led.append("mint", token=tok, kind=req["kind"],
-                                value_digest=self.led.digest(req["real"]))
+                self.led.append_buffered(
+                    "mint", token=tok, kind=req["kind"],
+                    value_digest=self.led.digest(req["real"]))
             return {"token": tok}
         if op == "known":
             return {"token": v.known(req["real"])}

@@ -87,9 +87,47 @@ class Ledger:
         """Keyed digest of a value, for recording without storing."""
         return hmac.new(self.key, (text or "").encode(), hashlib.sha256).hexdigest()[:32]
 
+    def append_buffered(self, event, **fields):
+        """Chain a record now, write it on the next flush.
+
+        The chain is computed here, so ordering and the MACs are unaffected --
+        what is deferred is the fsync. One fsync per minted pseudonym costs
+        about 5 seconds per 1,900 strings on this filesystem (§3.37), and a
+        page can have 1,900 strings. The rule that keeps this honest: the
+        buffer is flushed before anything the record describes can reach the
+        model, which the vault does on every question the egress guard asks.
+        """
+        with self._lock:
+            rec = dict(fields)
+            rec.update({"seq": self.seq + 1, "ts": round(time.time(), 3),
+                        "ev": event, "prev": self.prev})
+            rec["mac"] = hmac.new(self.key, _canon(rec), hashlib.sha256).hexdigest()
+            self._buf = getattr(self, "_buf", [])
+            self._buf.append(rec)
+            self.prev, self.seq = rec["mac"], rec["seq"]
+            return rec["mac"]
+
+    def flush(self):
+        """Write and fsync whatever is buffered, in one go."""
+        with self._lock:
+            buf, self._buf = getattr(self, "_buf", []), []
+            if not buf:
+                return
+            fd = os.open(self.path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            with os.fdopen(fd, "a") as f:
+                for rec in buf:
+                    f.write(json.dumps(rec, separators=(",", ":"),
+                                       sort_keys=True) + "\n")
+                f.flush()
+                os.fsync(f.fileno())
+            self._write_head()
+
     def append(self, event, **fields):
-        """Record one decision. `fields` are recorded as given, so they must
-        hold digests, counts and token names -- never a page value."""
+        """Record one decision, durably, now. `fields` are recorded as given,
+        so they must hold digests, counts and token names -- never a page
+        value. A record buffered earlier is written first, so the file's order
+        is the chain's order."""
+        self.flush()
         with self._lock:
             rec = dict(fields)
             # the event name is set last and under a reserved key, so a field
