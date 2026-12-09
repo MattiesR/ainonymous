@@ -722,18 +722,18 @@ every value, repeatedly.
 Measured on one site, both modes, one shared classifier cache
 (`strict_cost.py`):
 
-| | relaxed | strict |
-|---|---|---|
-| pages reached / commands used | 6 / 10 | 6 / 10 |
-| pseudonyms per page | 19.3 | 19.3 |
-| **page pairs sharing at least one pseudonym** | **15 of 15** | **0 of 15** |
-| pseudonyms shared between consecutive pages | 79 | 0 |
-| distinct pseudonyms | 37 | 116 |
-| vault entries | 50 | 143 |
+| | relaxed | strict | per-occurrence |
+|---|---|---|---|
+| pages reached / commands used | 6 / 10 | 6 / 10 | 6 / 10 |
+| pseudonyms per page | 20.2 | 20.2 | **40.3** |
+| **page pairs sharing a pseudonym** | **15 of 15** | **0 of 15** | **0 of 15** |
+| pseudonyms shared between consecutive pages | 79 | 0 | 0 |
+| distinct pseudonyms | 42 | 121 | 242 |
+| vault entries | 55 | 148 | 289 |
 
-The first row is the one to read. Six pages make fifteen pairs, and in relaxed
-mode **every** pair shares a pseudonym: any two pages the model has seen can be
-linked to each other. That is not a nuance of the design, it is the design --
+The linkage row is the one to read. Six pages make fifteen pairs, and in
+relaxed mode **every** pair shares a pseudonym: any two pages the model has
+seen can be linked to each other. That is not a nuance of the design, it is the design --
 stable pseudonyms are what let a model work across a site - and it is also the
 side channel, stated as a number instead of as a worry. In strict mode no pair
 is linkable, and a task whose answer requires recognising a value from an
@@ -751,15 +751,24 @@ benchmark out of a convenience.
 
 Two limits of strict mode, stated rather than discovered later:
 
-- **The ordinal ban is about the grammar's ordinal leaf, not about digits.**
-  A number inside a page prose run still crosses inside the guillemets —
-  `«Billing — 4 sections»` is unchanged in strict mode. Rewriting page prose
-  is not something this design does; it marks it and caps it. The cap is
-  what bounds that disclosure, and in strict mode the cap is tighter.
+- ~~**The ordinal ban is about the grammar's ordinal leaf, not about
+  digits.**~~ **Closed.** A number inside a prose run was crossing inside the
+  guillemets, so strict mode's promise of no figures stopped at the marker.
+  The digits in a prose run are typed like any other figure now: an ordinal
+  where policy allows one, a magnitude bucket otherwise. A real page went from
+  `«Preview (25 rows total)»` to `«Preview ([MAG_1e1] rows total)»`. Three or
+  more digits never reach prose at all -- a detector claims them first -- so
+  relaxed renders are byte-identical and only strict mode changes. What it
+  costs is pagination awareness: strict mode reads `«Page [FEW] of [FEW]»`,
+  and a deployment that needs those numbers sets `max_ordinal` explicitly
+  rather than taking strict mode's default of none.
 - **Within one snapshot, equality is still visible**: a column of six
   identical regions reads as one value six times, which is what makes the view
-  usable at all. `PER_OCCURRENCE=1` closes that too and is off by default,
-  because a column of six identical values then reads as six different ones.
+  usable at all. `PER_OCCURRENCE=1` closes that too, and it is off by default
+  for a reason that is now measured rather than asserted: the pseudonyms on a
+  page **double** (20.2 to 40.3) and the vault grows five-fold, because every
+  appearance of a value gets its own name. The model is then reading a page on
+  which nothing is the same as anything else.
 
 And a bug the test found before the feature shipped: `MAX_ORDINAL=0` is
 documented as *no ordinals* and is what strict mode sets — but
@@ -1192,6 +1201,7 @@ rounding it up to a benchmark.
 | Personal data of a small or known population (a clinic's patients, one team's HR records) | **strict** | with few enough subjects, "the same person appears on these three pages" is itself identifying, and no string has to cross for that to happen |
 | Anything where co-occurrence is the sensitive fact (who met whom, which supplier serves which client) | **strict**, and consider `PER_OCCURRENCE=1` | the relationship is the data; pseudonymising the endpoints does not hide the edge |
 | A page whose counts describe individuals (exception reports, escalations) | any mode, but set `K_ANON` | a bucketed count still says "between one and nine people" |
+| A paginated application a model has to navigate in strict mode | **strict**, with `max_ordinal` set explicitly | strict defaults it to none, and `«Page [FEW] of [FEW]»` is hard to work with. The figures inside page prose are typed, so this knob is now the whole decision |
 | Free-text notes about individuals | either, but lower `MAX_PROSE_RUN` | the prose channel is the one that carries sentences, and a sentence about a person is about that person whatever its nouns are |
 
 **Remaining.** An agent-task benchmark that depends on cross-page identity, so

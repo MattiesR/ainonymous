@@ -268,16 +268,28 @@ class Grammar:
                                   f"{len(s)} chars")
         return self.pseudonym(text)
 
+    DIGITS = re.compile(r"\d+")
+
     def prose(self, s, kind="PROSE"):
         """Page-authored text crossing verbatim: marked, counted, capped.
 
         Over the cap it is not truncated and not refused -- it becomes a
         pseudonym, because a label is short and an instruction is a sentence
         (§3.11, E4). The model loses a hint, not the view.
+
+        The digits inside it are typed like any other figure. This closes a
+        gap §3.27 had to admit: strict mode switches ordinals off, and a
+        number sitting inside a marked run was crossing anyway -- "3 of 7
+        sites reporting" is a figure about this deployment whichever side of a
+        guillemet it is on. Three or more digits never reach here (a detector
+        claims them first), so in relaxed mode, where ordinals up to 99 are
+        permitted, this changes nothing; in strict mode the figures become
+        magnitude buckets, which is what strict mode said it would do.
         """
         raw = re.sub(r"\s+", " ", s or "").strip()
         if not raw:
             return Leaf("")
+        raw = self._type_digits(raw)
         n = len(raw.split())
         if self.max_prose_run and n > self.max_prose_run:
             tok = self._mint(raw, kind)
@@ -287,6 +299,15 @@ class Grammar:
             return self.pseudonym(tok)
         self.prose_runs.append(raw)
         return Leaf("«" + raw + "»")
+
+    def _type_digits(self, raw):
+        """Every digit group in a prose run, as the grammar would have it."""
+        def one(m):
+            try:
+                return self.ordinal(m.group(0)).text()
+            except Unrepresentable:
+                return self.magnitude(int(m.group(0))).text()
+        return self.DIGITS.sub(one, raw)
 
     def enum(self, s, allowed, kind="ENUM"):
         try:

@@ -29,7 +29,7 @@ TOKEN = re.compile(r"\[[A-Z][A-Z0-9_]*_\d{3,}\]")
 LINK = re.compile(r"\[(e\d+)\] link  '([^']*)'  -> (\S+)")
 
 
-def run_mode(mode, cache):
+def run_mode(mode, cache, per_occurrence=False):
     socks = {k: os.path.join(RUN, f"cost-{mode}-{n}.sock") for k, n in
              (("GW_SOCK", "gw"), ("GW_LOCAL_SOCK", "gwl"),
               ("VAULT_SOCK", "vault"), ("VERIFY_SOCK", "verify"))}
@@ -39,12 +39,16 @@ def run_mode(mode, cache):
     tmp = tempfile.mkdtemp()
     shutil.copy(cache, os.path.join(tmp, "clf-cache.json"))
     shutil.copy(cache + ".key", os.path.join(tmp, "clf-cache.json.key"))
-    port = 9340 if mode == "relaxed" else 9341
+    port = {"relaxed": 9340, "strict": 9341,
+            "per-occurrence": 9342}[mode]
+    if mode == "per-occurrence":
+        mode = "strict"
     subprocess.run([PY_, "-c", "import sys; sys.path.insert(0, 'gateway'); "
                     f"from browser import close_stale; close_stale({port})"],
                    cwd=ROOT, capture_output=True)
     env = dict(os.environ, GW_MODE=mode, CDP_PORT=str(port),
-               EGRESS_PORT=str(8730 if mode == "relaxed" else 8731),
+               PER_OCCURRENCE="1" if per_occurrence else "0",
+               EGRESS_PORT=str({"relaxed": 8730}.get(mode, 8731 + port % 2)),
                CACHE_PATH=os.path.join(tmp, "clf-cache.json"),
                VAULT_PATH=os.path.join(tmp, "vault.json"),
                SCHEMA_PATH=os.path.join(tmp, "schema.json"),
@@ -136,9 +140,13 @@ def main():
               "measures the local model's latency instead of the policy")
         return 2
     out = {}
-    for mode in ("relaxed", "strict"):
+    # per-occurrence is the knob nobody had measured: strict mode plus a fresh
+    # pseudonym for every APPEARANCE, so equality is hidden even within one
+    # page. The column is here so the cost is a number rather than the words
+    # "severe" in a comment.
+    for mode in ("relaxed", "strict", "per-occurrence"):
         print(f"walking the site in {mode} mode...")
-        out[mode] = run_mode(mode, cache)
+        out[mode] = run_mode(mode, cache, per_occurrence=(mode == "per-occurrence"))
         # Assert the walk happened before reporting what it found. Without
         # this the harness prints a tidy table of zeros when the application
         # under test is not running -- which is what it did to me, and is
@@ -152,9 +160,10 @@ def main():
             return 2
     keys = list(out["relaxed"])
     w = max(len(k) for k in keys)
-    print(f"\n  {'':{w}}  {'relaxed':>10} {'strict':>10}")
+    cols = ("relaxed", "strict", "per-occurrence")
+    print("\n  " + " " * w + "".join(f"{c:>16}" for c in cols))
     for k in keys:
-        print(f"  {k:{w}}  {out['relaxed'][k]:>10} {out['strict'][k]:>10}")
+        print(f"  {k:{w}}" + "".join(f"{out[c][k]:>16}" for c in cols))
     print("\n  shared_between_consecutive_pages is the equality side channel: "
           "in strict\n  mode it is zero by construction, and that is the whole "
           "of what strict mode buys.\n  distinct_pseudonyms and vault_entries "
