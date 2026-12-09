@@ -43,6 +43,8 @@ PORT = int(os.environ.get("EGRESS_PORT", "8721"))
 # namespace rather than of a browser setting it could ignore.
 UNIX = os.environ.get("EGRESS_UNIX",
     os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"), "privacy-egress.sock"))
+DEFAULT_UNIX = os.path.join(os.environ.get("XDG_RUNTIME_DIR", "/tmp"),
+                            "privacy-egress.sock")
 sys.path.insert(0, HERE)
 import config                                   # noqa: E402
 
@@ -178,7 +180,21 @@ class Handler(socketserver.BaseRequestHandler):
                 except OSError: pass
 
 
-def start(recorder=None, port=PORT, unix=UNIX):
+def unix_for(port):
+    """One socket per proxy instance.
+
+    Every proxy used to bind the same unix path, so a second instance -- the
+    harvester's, a test's -- unlinked the operator's and took over, and when it
+    exited the relay inside the namespace had nothing to connect to. The
+    namespace test found it: four checks failed with "no route", which is
+    exactly what it looks like from inside. The default port keeps the
+    canonical name so a relay with no configuration still finds it.
+    """
+    return (DEFAULT_UNIX if int(port) == 8721
+            else f"{DEFAULT_UNIX}.{int(port)}")
+
+
+def start(recorder=None, port=PORT, unix=None):
     """Run the proxy on a thread, on TCP and on a unix socket.
 
     Returns the TCP server; the unix server is attached as `.unix` so a caller
@@ -186,6 +202,8 @@ def start(recorder=None, port=PORT, unix=UNIX):
     allowlist and the audit record are the same code either way -- a second
     entrance with its own policy would be a second policy.
     """
+    unix = unix if unix is not None else (
+        os.environ.get("EGRESS_UNIX") or unix_for(port))
     srv = Proxy(("127.0.0.1", port), Handler)
     srv.recorder = recorder
     threading.Thread(target=srv.serve_forever, daemon=True).start()
