@@ -1032,6 +1032,15 @@ is the proxy: **1 request forwarded to the target, 38 refused**, across
 `t.datapress.com`. On a modern site almost the entire network is third-party,
 all of it was refused, and the page still rendered enough to drive.
 
+One operational number from the same runs, worth knowing before pointing this
+at a real site: the review queue grew by roughly **four or five candidate
+literals per page** -- 12 pending after three pages, 32 after six. The
+corroboration rule absorbs most of them (a machine-shaped literal seen on two
+distinct pages is approved without asking), and `provision.py --pack` turns
+one person's review into a reviewable artefact for the next deployment. But an
+operator who crawls a hundred pages and then opens `./ainonymous review` will
+find a list, and that is the right time to know it rather than the wrong one.
+
 **Implication:** the data subject is not the only party with an interest. The
 site operator has one too, they have already written it down in a standard
 place, and a system that drives browsers on someone's behalf should read it
