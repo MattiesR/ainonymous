@@ -398,14 +398,26 @@ These are the things that would need work before this guards real data.
 | `gateway/browser.py` | local Chromium over CDP: navigate, snapshot, click, fill, fetch |
 | `gateway/scrubber.py` | regex detectors + local-LLM chrome/data classifier |
 | `gateway/vault.py` | pseudonym ↔ plaintext, session-scoped, local only |
+| `gateway/vaultd.py` | the vault as its own process: no op returns a real value |
+| `gateway/vaultclient.py` | what the encoder gets instead: a socket and a narrow API |
+| `gateway/verify.py` | the whitelist second opinion: every word must have provenance |
+| `gateway/vocab.py` | the registry: which page literals may cross, and when |
+| `gateway/egressd.py` | the page's network: one allowed destination, the rest refused |
+| `gateway/ledger.py` | hash-chained append-only audit log, written only by the vault |
 | `gateway/gw.py` | the daemon, the command surface, the egress guard |
 | `gwc` | the only thing the remote model is allowed to run |
+| `gwl` | the operator channel: the diagnostics `gwc` cannot reach |
 | `audit.py` | operator-side leak audit; prints verdicts, never data |
 | `guard_test.py` | adversarial check that the egress guard refuses plaintext |
 | `cohort_test.py` | regression test for the shape and slot cohort rules |
+| `verify_test.py` | sabotages the encoder at ten channels; the verifier must catch all |
+| `vocab_test.py` | holds the registry to its corroboration contract |
+| `canary_test.py` | plants a sentinel in every channel; asserts the sweep ran |
+| `ledger_test.py` | rewrites, deletes, reorders and truncates records; all must show |
+| `egress_test.py` | four exfiltration routes, with a control run that must succeed |
 | `compare.py` | builds `report.html`: real value / verdict / what the model saw |
 | `logs/decisions.jsonl` | every classifier verdict with plaintext; local only |
 | `viewer.py` | split-screen operator view on 127.0.0.1:8712; local only |
 | `mirror.py` | anonymising proxy on 127.0.0.1:8714; the clickable mirror |
-| `start.sh` / `stop.sh` | run or stop app + gateway + viewer together |
+| `start.sh` / `stop.sh` | run or stop app + gateway + vault + viewer together |
 | `logs/egress.log` | verbatim record of everything the remote model received |
